@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -49,6 +50,17 @@ func validUserInfo(username string, role int) bool {
 	return true
 }
 
+// platformFinancePasswordRoutes lists, by method and gin full path, the only
+// user-level routes a platform finance user may call: those of its
+// self-service password change, which reads the verification methods, verifies
+// the original password and submits the new one. Saving the interface language
+// also goes through PUT /api/user/self.
+var platformFinancePasswordRoutes = map[string]bool{
+	"GET /api/verify/methods": true,
+	"POST /api/verify":        true,
+	"PUT /api/user/self":      true,
+}
+
 func authHelper(c *gin.Context, minRole int, auditWrites bool) {
 	if _, started := c.Get(accessTokenAuditContextKey); !started {
 		defer finishAccessTokenAudit(c)
@@ -66,10 +78,20 @@ func authHelper(c *gin.Context, minRole int, auditWrites bool) {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
 		return
 	}
+	// A platform finance user reaches only the gates opened to it: every
+	// user-level route but those of its password change is closed.
+	if user.Role == common.RolePlatformFinanceUser && minRole < common.RolePlatformFinanceUser &&
+		!platformFinancePasswordRoutes[c.Request.Method+" "+c.FullPath()] {
+		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+		return
+	}
 	// A demotion revokes login sessions but not access tokens, and legacy
 	// tokens skip the scope check, so a token minted under an earlier role
-	// would regain its grant here: channel suppliers need a dashboard session.
-	if useAccessToken && minRole == common.RoleChannelSupplierUser && user.Role < common.RoleAdminUser {
+	// would regain its grant here: users below administrators need a dashboard
+	// session at the gates above common users, and a platform finance user
+	// needs one on every route.
+	if useAccessToken && user.Role < common.RoleAdminUser &&
+		(minRole > common.RoleCommonUser || user.Role == common.RolePlatformFinanceUser) {
 		setAccessTokenAuditParam(c, "failure_reason", "session_required")
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_SESSION_REQUIRED", common.NewMessage(accessTokenSessionRequiredMsg))
 		return
@@ -90,7 +112,7 @@ func authHelper(c *gin.Context, minRole int, auditWrites bool) {
 		setAccessTokenContext(c, lookup)
 	}
 
-	// 写操作审计兜底：内聚在鉴权链路里，保证任何经过 ChannelSupplierAuth/AdminAuth/RootAuth
+	// 写操作审计兜底：内聚在鉴权链路里，保证任何经过 ChannelSupplierAuth/PlatformFinanceAuth/AdminAuth/RootAuth
 	// 的写接口都会自动留痕（无需在路由上单独挂审计中间件，避免漏挂）。
 	// 由 auditWrites 显式开启，而不是按最低角色推断：最低角色低于管理员的门槛同样要留痕。
 	// handler 内手动埋点者会设置 ContextKeyAuditLogged，finishAdminAudit 据此跳过。
@@ -152,6 +174,18 @@ func UserAuth() func(c *gin.Context) {
 func ChannelSupplierAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		authHelper(c, common.RoleChannelSupplierUser, true)
+	}
+}
+
+// PlatformFinanceAuth admits platform finance users and the roles above them
+// to the bill reads opened to platform finance users: the daily receivable
+// bills, the provider bills and the options their filters need. Each route
+// narrows the roles further with RequireRootOr. Writes are audited as under
+// AdminAuth. Roles below administrators must use a dashboard session; access
+// tokens, legacy ones included, are rejected.
+func PlatformFinanceAuth() func(c *gin.Context) {
+	return func(c *gin.Context) {
+		authHelper(c, common.RolePlatformFinanceUser, true)
 	}
 }
 
@@ -453,14 +487,15 @@ func RequireAdminRole() func(c *gin.Context) {
 	}
 }
 
-// RequireRootOrChannelSupplier limits a route behind ChannelSupplierAuth to
-// root users and channel suppliers, and rejects administrators as RootAuth
-// does. It guards the payable bill reads opened to channel suppliers, whose
-// handlers confine suppliers to their own rows.
-func RequireRootOrChannelSupplier() func(c *gin.Context) {
+// RequireRootOr limits a route behind a lower gate, such as
+// PlatformFinanceAuth or ChannelSupplierAuth, to root users and the listed
+// roles, and rejects the others, administrators included, as RootAuth does. It
+// guards the bill reads opened to channel suppliers and platform finance users;
+// the payable bill handlers confine channel suppliers to their own rows.
+func RequireRootOr(roles ...int) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		role := c.GetInt("role")
-		if role >= common.RoleRootUser || role == common.RoleChannelSupplierUser {
+		if role >= common.RoleRootUser || slices.Contains(roles, role) {
 			c.Next()
 			return
 		}

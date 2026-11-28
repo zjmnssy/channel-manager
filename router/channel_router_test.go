@@ -1,6 +1,7 @@
 package router
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -111,7 +112,9 @@ func TestChannelGlobalOperationsAreAdminOnly(t *testing.T) {
 // the channel page needs, but no operation on every channel, no prefill group
 // change and no channel key; a common user reaches none of them, and an
 // administrator and a root user still get past every gate, including the
-// third-party site routes, whose writes must leave an audit record.
+// third-party site routes, whose writes must leave an audit record. A platform
+// finance user reaches only the daily receivable bill and provider bill reads
+// and the routes of its own password change.
 func TestChannelSupplierRouteGates(t *testing.T) {
 	previousDB, previousLogDB, previousType := model.DB, model.LOG_DB, common.MainDatabaseType()
 	previousRedis, previousSecret, wasMaster := common.RedisEnabled, common.SessionSecret, common.IsMasterNode
@@ -133,7 +136,7 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 	require.NoError(t, authz.Init(db))
 	require.NoError(t, i18n.Init())
 	sessions := map[int]string{}
-	for _, role := range []int{common.RoleCommonUser, common.RoleChannelSupplierUser, common.RoleAdminUser, common.RoleRootUser} {
+	for _, role := range []int{common.RoleCommonUser, common.RolePlatformFinanceUser, common.RoleChannelSupplierUser, common.RoleAdminUser, common.RoleRootUser} {
 		name := fmt.Sprintf("route-gate-%d", role)
 		user := &model.User{Username: name, Password: "password-placeholder", Role: role, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: name}
 		require.NoError(t, db.Create(user).Error)
@@ -152,9 +155,12 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		return recorder
 	}
 
+	// A zero financeStatus means a platform finance user is refused with
+	// AUTH_INSUFFICIENT_PRIVILEGE.
 	type gateCase struct {
 		method, path   string
 		supplierStatus int
+		financeStatus  int
 	}
 	tests := []gateCase{
 		{method: http.MethodGet, path: "/api/channel/models", supplierStatus: http.StatusOK},
@@ -176,18 +182,18 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		{method: http.MethodGet, path: "/api/push/channel/runs/1/site", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/push/channel/sites/site/groups", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/push/channel/options", supplierStatus: http.StatusForbidden},
-		{method: http.MethodGet, path: "/api/receivable_bill/daily?start_date=20261101&end_date=20261123", supplierStatus: http.StatusForbidden},
-		{method: http.MethodGet, path: "/api/receivable_bill/daily/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/receivable_bill/daily?start_date=20261101&end_date=20261123", supplierStatus: http.StatusForbidden, financeStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/receivable_bill/daily/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusForbidden, financeStatus: http.StatusOK},
 		{method: http.MethodPost, path: "/api/receivable_bill/daily/1/sync", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/receivable_bill/trend?view=day&date=20261122", supplierStatus: http.StatusForbidden},
-		{method: http.MethodGet, path: "/api/receivable_bill/sites", supplierStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/receivable_bill/sites", supplierStatus: http.StatusForbidden, financeStatus: http.StatusOK},
 		{method: http.MethodGet, path: "/api/payable_bill/tasks", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/tasks/1/sites", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/usages?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK},
-		{method: http.MethodGet, path: "/api/payable_bill/providers?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/payable_bill/providers?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, financeStatus: http.StatusOK},
 		{method: http.MethodGet, path: "/api/payable_bill/usages/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK},
-		{method: http.MethodGet, path: "/api/payable_bill/providers/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK},
-		{method: http.MethodGet, path: "/api/payable_bill/options", supplierStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/payable_bill/providers/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, financeStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/payable_bill/options", supplierStatus: http.StatusForbidden, financeStatus: http.StatusOK},
 		{method: http.MethodPut, path: "/api/payable_bill/usages/1/provider", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/settlement_methods", supplierStatus: http.StatusForbidden},
 		{method: http.MethodPut, path: "/api/payable_bill/settlement_methods/1", supplierStatus: http.StatusForbidden},
@@ -229,9 +235,10 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 	}
 	// Receivable and payable bills and provider mapping rules are for root users
 	// only: an administrator is refused too. Channel suppliers may also read and
-	// export their own payable channel usages and provider bills. The rule writes
-	// send no body, or a rule that does not exist, so the handlers refuse them and
-	// change no data.
+	// export their own payable channel usages and provider bills, and platform
+	// finance users the daily receivable bills and the provider bills, with the
+	// filter options of both. The rule writes send no body, or a rule that does
+	// not exist, so the handlers refuse them and change no data.
 	rootRoutes := map[string]bool{
 		"GET /api/receivable_bill/daily?start_date=20261101&end_date=20261123":         true,
 		"GET /api/receivable_bill/daily/export?start_date=20261101&end_date=20261123":  true,
@@ -266,6 +273,12 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 			if test.supplierStatus == http.StatusForbidden {
 				assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
 			}
+			financeStatus := cmp.Or(test.financeStatus, http.StatusForbidden)
+			response = request(test.method, test.path, sessions[common.RolePlatformFinanceUser])
+			assert.Equal(t, financeStatus, response.Code, response.Body.String())
+			if financeStatus == http.StatusForbidden {
+				assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
+			}
 			if rootRoutes[key] {
 				response = request(test.method, test.path, sessions[common.RoleAdminUser])
 				assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
@@ -288,6 +301,29 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 	}
 	assert.Empty(t, adminRoutes, "every administrator route must be in the table")
 	assert.Empty(t, rootRoutes, "every root route must be in the table")
+	// User-level routes: a platform finance user is always refused, while a
+	// common user still gets past the gate.
+	for _, path := range []string{"/api/user/self", "/api/token/", "/api/log/self"} {
+		response := request(http.MethodGet, path, sessions[common.RolePlatformFinanceUser])
+		assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+		assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
+		response = request(http.MethodGet, path, sessions[common.RoleCommonUser])
+		assert.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, response.Code, response.Body.String())
+	}
+	// The three routes of the password change: a platform finance user gets
+	// past the gate (the handler may still refuse the incomplete request).
+	for _, route := range [][2]string{{http.MethodGet, "/api/verify/methods"}, {http.MethodPost, "/api/verify"}, {http.MethodPut, "/api/user/self"}} {
+		body := request(route[0], route[1], sessions[common.RolePlatformFinanceUser]).Body.String()
+		assert.NotContains(t, body, "AUTH_INSUFFICIENT_PRIVILEGE")
+		assert.NotContains(t, body, "AUTH_SESSION_REQUIRED")
+	}
+	// A platform finance user filtering provider bills by site is answered as a
+	// root user; the channel supplier narrowing that refuses site filters does
+	// not apply to it.
+	response := request(http.MethodGet, "/api/payable_bill/providers?start_date=20261101&end_date=20261123&site_ids=1", sessions[common.RolePlatformFinanceUser])
+	assert.Contains(t, response.Body.String(), `"success":true`)
+	response = request(http.MethodGet, "/api/payable_bill/providers?start_date=20261101&end_date=20261123&site_ids=1", sessions[common.RoleChannelSupplierUser])
+	assert.Contains(t, response.Body.String(), `"success":false`)
 	var actions []string
 	require.NoError(t, db.Model(&model.AuditLog{}).Where("action LIKE ?", "third_party_site.%").Order("id").Pluck("action", &actions).Error)
 	assert.Equal(t, []string{"third_party_site.create", "third_party_site.create", "third_party_site.update",

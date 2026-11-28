@@ -3,6 +3,7 @@ package router
 import (
 	"net/http"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service/authz"
@@ -347,34 +348,51 @@ func SetApiRouter(router *gin.Engine) {
 			channelPushRoute.GET("/sites/:id/groups", controller.GetChannelPushSiteGroups)
 			channelPushRoute.GET("/options", controller.GetChannelPushOptions)
 		}
+		// 每日账单的重新同步和趋势图只给超管。
 		receivableBillRoute := apiRouter.Group("/receivable_bill")
 		receivableBillRoute.Use(middleware.RootAuth())
 		{
-			receivableBillRoute.GET("/daily", controller.GetReceivableBills)
-			receivableBillRoute.GET("/daily/export", controller.ExportReceivableBills)
 			receivableBillRoute.POST("/daily/:id/sync", controller.ResyncReceivableBill)
 			receivableBillRoute.GET("/trend", controller.GetReceivableBillTrend)
-			receivableBillRoute.GET("/sites", controller.GetReceivableBillSites)
+		}
+		// 每日账单的列表、导出和站点筛选项只给超管和平台财务，普通管理员不能访问。
+		receivableBillReadRoute := apiRouter.Group("/receivable_bill")
+		receivableBillReadRoute.Use(middleware.PlatformFinanceAuth(), middleware.RequireRootOr(common.RolePlatformFinanceUser))
+		{
+			receivableBillReadRoute.GET("/daily", controller.GetReceivableBills)
+			receivableBillReadRoute.GET("/daily/export", controller.ExportReceivableBills)
+			receivableBillReadRoute.GET("/sites", controller.GetReceivableBillSites)
 		}
 
+		// 拉取任务、设置提供商和结算方式只给超管。
 		payableBillRoute := apiRouter.Group("/payable_bill")
 		payableBillRoute.Use(middleware.RootAuth())
 		{
 			payableBillRoute.GET("/tasks", controller.GetPayablePullTasks)
 			payableBillRoute.GET("/tasks/:id/sites", controller.GetPayablePullTaskSites)
-			payableBillRoute.GET("/options", controller.GetPayableOptions)
 			payableBillRoute.PUT("/usages/:id/provider", controller.SetPayableUsageProvider)
 			payableBillRoute.GET("/settlement_methods", controller.GetPayableSettlementMethods)
 			payableBillRoute.PUT("/settlement_methods/:provider_id", controller.SetPayableSettlementMethod)
 		}
-		// 渠道消费明细、提供商账单及其导出也向渠道供应商开放：处理函数只给提供商是本人的行、不给站点信息；普通管理员仍不能访问。
-		payableBillReadRoute := apiRouter.Group("/payable_bill")
-		payableBillReadRoute.Use(middleware.ChannelSupplierAuth(), middleware.RequireRootOrChannelSupplier())
+		// 渠道消费明细及其导出只给超管和渠道供应商，普通管理员不能访问；渠道供应商只能看到提供商是本人的行，看不到站点信息。
+		payableUsageReadRoute := apiRouter.Group("/payable_bill")
+		payableUsageReadRoute.Use(middleware.ChannelSupplierAuth(), middleware.RequireRootOr(common.RoleChannelSupplierUser))
 		{
-			payableBillReadRoute.GET("/usages", controller.GetPayableUsages)
-			payableBillReadRoute.GET("/providers", controller.GetPayableProviderBills)
-			payableBillReadRoute.GET("/usages/export", controller.ExportPayableUsages)
-			payableBillReadRoute.GET("/providers/export", controller.ExportPayableProviderBills)
+			payableUsageReadRoute.GET("/usages", controller.GetPayableUsages)
+			payableUsageReadRoute.GET("/usages/export", controller.ExportPayableUsages)
+		}
+		// 提供商账单及其导出只给超管、渠道供应商和平台财务，普通管理员不能访问；渠道供应商只能看到本人的账单，平台财务看到的与超管相同。
+		payableProviderReadRoute := apiRouter.Group("/payable_bill")
+		payableProviderReadRoute.Use(middleware.PlatformFinanceAuth(), middleware.RequireRootOr(common.RoleChannelSupplierUser, common.RolePlatformFinanceUser))
+		{
+			payableProviderReadRoute.GET("/providers", controller.GetPayableProviderBills)
+			payableProviderReadRoute.GET("/providers/export", controller.ExportPayableProviderBills)
+		}
+		// 应付账单的站点、提供商筛选项只给超管和平台财务，普通管理员不能访问。
+		payableOptionRoute := apiRouter.Group("/payable_bill")
+		payableOptionRoute.Use(middleware.PlatformFinanceAuth(), middleware.RequireRootOr(common.RolePlatformFinanceUser))
+		{
+			payableOptionRoute.GET("/options", controller.GetPayableOptions)
 		}
 
 		providerMappingRuleRoute := apiRouter.Group("/provider_mapping_rule")

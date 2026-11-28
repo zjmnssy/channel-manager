@@ -29,7 +29,7 @@ import { afterEach, expect, test } from 'vitest'
 
 import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
-import { useAuthStore } from '@/stores/auth-store'
+import { type AuthUser, useAuthStore } from '@/stores/auth-store'
 
 import { ProfileDropdown } from '../profile-dropdown'
 
@@ -37,10 +37,10 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
 })
 
-test('the account menu offers no Wallet entry even when the wallet module is enabled', async () => {
-  useAuthStore
-    .getState()
-    .auth.setUser({ id: 1, username: 'alice', role: ROLE.USER })
+// The wallet and personal modules are enabled; Security & Access is visible
+// by default.
+async function openAccountMenuAs(user: AuthUser) {
+  useAuthStore.getState().auth.setUser(user)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -61,10 +61,41 @@ test('the account menu offers no Wallet entry even when the wallet module is ena
   )
 
   await userEvent.click(await screen.findByRole('button'))
+}
+
+const financeUser: AuthUser = {
+  id: 7,
+  username: 'finance',
+  role: ROLE.PLATFORM_FINANCE,
+}
+
+test('the account menu offers no Wallet entry even when the wallet module is enabled', async () => {
+  await openAccountMenuAs({ id: 1, username: 'alice', role: ROLE.USER })
   const entries = (await screen.findAllByRole('menuitem')).map(
     (item) => item.textContent
   )
 
   expect(entries).toContain('Profile')
   expect(entries).not.toContain('Wallet')
+})
+
+test('a platform finance user is offered only Change Password and Sign out', async () => {
+  await openAccountMenuAs(financeUser)
+  const entries = (await screen.findAllByRole('menuitem')).map(
+    (item) => item.textContent
+  )
+
+  expect(entries).toEqual(['Change Password', 'Sign out'])
+})
+
+test('Change Password opens the change password dialog', async () => {
+  await openAccountMenuAs(financeUser)
+
+  await userEvent.click(
+    await screen.findByRole('menuitem', { name: 'Change Password' })
+  )
+
+  expect(
+    await screen.findByRole('dialog', { name: 'Change Password' })
+  ).toBeInTheDocument()
 })

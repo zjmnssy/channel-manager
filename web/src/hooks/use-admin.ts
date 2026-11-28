@@ -39,3 +39,13 @@ export function useIsChannelSupplier(): boolean {
     useAuthStore((state) => state.auth.user?.role) === ROLE.CHANNEL_SUPPLIER
   )
 }
+
+/**
+ * Check if the current user is platform finance, who reads only the daily
+ * receivable bills and the provider bills
+ */
+export function useIsPlatformFinance(): boolean {
+  return (
+    useAuthStore((state) => state.auth.user?.role) === ROLE.PLATFORM_FINANCE
+  )
+}

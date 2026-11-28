@@ -20,6 +20,8 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 
 import { AuthenticatedLayout } from '@/components/layout'
 import { resolveAuthentication } from '@/lib/auth-session'
+import { isPlatformFinancePath } from '@/lib/platform-finance'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated')({
@@ -37,6 +39,16 @@ export const Route = createFileRoute('/_authenticated')({
         to: '/sign-in',
         search: { redirect: location.href },
       })
+    }
+
+    // Platform finance may open only its bill pages. This one check sends
+    // every other console page, including one a sign-in redirect left behind,
+    // to the 403 page instead of a page whose requests the server refuses.
+    if (
+      auth.user.role === ROLE.PLATFORM_FINANCE &&
+      !isPlatformFinancePath(location.pathname)
+    ) {
+      throw redirect({ to: '/403' })
     }
   },
   component: AuthenticatedLayout,

@@ -46,8 +46,13 @@ export const Route = createFileRoute('/_authenticated/payable-bills/')({
     const role = auth.user?.role ?? ROLE.GUEST
 
     // Channel suppliers see their own channel usage details and provider
-    // bills; the page narrows its tabs for them.
-    if (role < ROLE.SUPER_ADMIN && role !== ROLE.CHANNEL_SUPPLIER) {
+    // bills; platform finance sees only the provider bills. The page narrows
+    // its tabs for them.
+    if (
+      role < ROLE.SUPER_ADMIN &&
+      role !== ROLE.CHANNEL_SUPPLIER &&
+      role !== ROLE.PLATFORM_FINANCE
+    ) {
       throw redirect({
         to: '/403',
       })

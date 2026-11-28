@@ -31,6 +31,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ROLE } from '@/lib/roles'
 import { Route as ReceivableBillsRoute } from '@/routes/_authenticated/receivable-bills/index'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -117,6 +118,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   localStorage.clear()
+  useAuthStore.setState(useAuthStore.getInitialState(), true)
   clients.splice(0).forEach((client) => client.clear())
   vi.useRealTimers()
   vi.restoreAllMocks()
@@ -156,6 +158,26 @@ describe('DailyBillsTable', () => {
       'Actions',
     ])
     expect(screen.queryByText('https://a.example.com')).not.toBeInTheDocument()
+  })
+
+  it('leaves out the Actions column for a platform finance user', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'fin', role: ROLE.PLATFORM_FINANCE })
+    await renderBills()
+
+    expect(await screen.findByText('123.456788')).toBeInTheDocument()
+    expect(
+      screen.getAllByRole('columnheader').map((header) => header.textContent)
+    ).toEqual([
+      'Bill Date',
+      'Site Name',
+      'Amount Before Discount ($)',
+      'Receivable Discount',
+      'Receivable Amount ($)',
+      'Sync Result',
+      'Sync Time',
+    ])
   })
 
   it('shows amounts only for successful bills', async () => {
@@ -268,5 +290,27 @@ describe('receivable bills route', () => {
     const beforeLoad = ReceivableBillsRoute.options.beforeLoad as () => void
 
     expect(() => beforeLoad()).not.toThrow()
+  })
+
+  it('lets platform finance users in', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'fin', role: ROLE.PLATFORM_FINANCE })
+    const beforeLoad = ReceivableBillsRoute.options.beforeLoad as () => void
+
+    expect(() => beforeLoad()).not.toThrow()
+  })
+
+  it('redirects channel suppliers', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 5, username: 's', role: ROLE.CHANNEL_SUPPLIER })
+    const beforeLoad = ReceivableBillsRoute.options.beforeLoad as () => void
+
+    expect(() => beforeLoad()).toThrow(
+      expect.objectContaining({
+        options: expect.objectContaining({ to: '/403' }),
+      })
+    )
   })
 })

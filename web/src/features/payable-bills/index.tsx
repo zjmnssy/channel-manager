@@ -24,7 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useIsChannelSupplier } from '@/hooks/use-admin'
+import { useIsChannelSupplier, useIsPlatformFinance } from '@/hooks/use-admin'
 import { cn } from '@/lib/utils'
 
 import { ChannelUsagesTable } from './components/channel-usages-table'
@@ -41,11 +41,16 @@ export function PayableBills() {
   const queryClient = useQueryClient()
   const fetching = useIsFetching({ queryKey: PAYABLE_BILL_QUERY_KEYS.all }) > 0
   const supplier = useIsChannelSupplier()
+  const platformFinance = useIsPlatformFinance()
   let tab = route.useSearch().tab ?? 'pulls'
   // Channel suppliers have only their usage details and provider bills; a URL
   // asking them for another tab shows the details.
   if (supplier && tab !== 'providers') {
     tab = 'usages'
+  }
+  // Platform finance has only the provider bills.
+  if (platformFinance) {
+    tab = 'providers'
   }
 
   let content = <PullTasksTable />
@@ -100,16 +105,18 @@ export function PayableBills() {
             }}
           >
             <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-              {!supplier && (
+              {!supplier && !platformFinance && (
                 <TabsTrigger value='pulls'>
                   {t('Channel Usage Pulls')}
                 </TabsTrigger>
               )}
-              <TabsTrigger value='usages'>
-                {t('Channel Usage Details')}
-              </TabsTrigger>
+              {!platformFinance && (
+                <TabsTrigger value='usages'>
+                  {t('Channel Usage Details')}
+                </TabsTrigger>
+              )}
               <TabsTrigger value='providers'>{t('Provider Bills')}</TabsTrigger>
-              {!supplier && (
+              {!supplier && !platformFinance && (
                 <TabsTrigger value='settlements'>
                   {t('Settlement Methods')}
                 </TabsTrigger>

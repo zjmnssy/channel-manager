@@ -32,7 +32,10 @@ import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ROLE } from '@/lib/roles'
-import { payableBillsSearchSchema } from '@/routes/_authenticated/payable-bills/index'
+import {
+  payableBillsSearchSchema,
+  Route as PayableBillsRoute,
+} from '@/routes/_authenticated/payable-bills/index'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { PayableBills } from '..'
@@ -258,6 +261,66 @@ describe('PayableBills page for a channel supplier', () => {
 
     await waitFor(() =>
       expect(billApi.listPayableProviderBills).toHaveBeenCalledTimes(1)
+    )
+  })
+})
+
+describe('PayableBills page for a platform finance user', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'fin', role: ROLE.PLATFORM_FINANCE })
+  })
+
+  it('offers only the Provider Bills tab and loads the site and provider options', async () => {
+    await renderPage()
+
+    await waitFor(() =>
+      expect(billApi.listPayableProviderBills).toHaveBeenCalledTimes(1)
+    )
+    await waitFor(() =>
+      expect(billApi.getPayableBillOptions).toHaveBeenCalledTimes(1)
+    )
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Provider Bills',
+    ])
+  })
+
+  it.each(['pulls', 'usages', 'settlements'])(
+    'shows the provider bills when the URL asks for the %s tab',
+    async (tab) => {
+      await renderPage(`/payable-bills/?tab=${tab}`)
+
+      await waitFor(() =>
+        expect(billApi.listPayableProviderBills).toHaveBeenCalledTimes(1)
+      )
+      expect(billApi.listPayablePullTasks).not.toHaveBeenCalled()
+      expect(billApi.listPayableUsages).not.toHaveBeenCalled()
+      expect(billApi.listPayableSettlementMethods).not.toHaveBeenCalled()
+    }
+  )
+})
+
+describe('payable bills route', () => {
+  it('lets platform finance users in', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'fin', role: ROLE.PLATFORM_FINANCE })
+    const beforeLoad = PayableBillsRoute.options.beforeLoad as () => void
+
+    expect(() => beforeLoad()).not.toThrow()
+  })
+
+  it('redirects ordinary users', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 2, username: 'u', role: ROLE.USER })
+    const beforeLoad = PayableBillsRoute.options.beforeLoad as () => void
+
+    expect(() => beforeLoad()).toThrow(
+      expect.objectContaining({
+        options: expect.objectContaining({ to: '/403' }),
+      })
     )
   })
 })

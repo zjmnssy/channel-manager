@@ -508,6 +508,89 @@ func TestSecurityAccountLongUnicodePasswordAndSessionRotation(t *testing.T) {
 	assert.False(t, common.ValidatePasswordAndHash("enrollment-password", login.Password))
 }
 
+// TestPlatformFinanceSelfUpdate pins what a platform finance user changes on
+// its own account: its password, given the original one, or its interface
+// language. A request that carries anything else is refused as a whole and
+// changes nothing.
+func TestPlatformFinanceSelfUpdate(t *testing.T) {
+	asFinance := func(handler gin.HandlerFunc) gin.HandlerFunc {
+		return func(c *gin.Context) { c.Set("role", common.RolePlatformFinanceUser); handler(c) }
+	}
+	passwordChange := service.VerificationOperation{Scope: service.VerificationScopePasswordChange}
+
+	for _, test := range []struct {
+		name, body string
+		proof      bool
+	}{
+		{name: "display name", body: `{"display_name":"Changed"}`},
+		{name: "sidebar modules", body: `{"sidebar_modules":"{}"}`},
+		{name: "language with display name", body: `{"language":"en","display_name":"Changed"}`},
+		{name: "password with username", body: `{"username":"renamed","password":"finance-password!42","original_password":"enrollment-password"}`, proof: true},
+	} {
+		t.Run("refuses "+test.name, func(t *testing.T) {
+			user, identity := setupSecurityEnrollmentTest(t)
+			proof := ""
+			if test.proof {
+				proof = issueSecurityEnrollmentProof(t, identity, passwordChange, service.VerificationMethodPassword)
+			}
+			result := decodeSecurityEnrollmentResponse(t, securityEnrollmentRequest(http.MethodPut, "/api/user/self", test.body, proof, identity, asFinance(UpdateSelf)))
+			assert.False(t, result.Success)
+			assert.Equal(t, "Unauthorized, insufficient privileges", result.MessageKey)
+			stored, err := model.GetUserById(user.Id, true)
+			require.NoError(t, err)
+			assert.Equal(t, user.Username, stored.Username)
+			assert.Equal(t, user.DisplayName, stored.DisplayName)
+			assert.Equal(t, user.Password, stored.Password)
+			assert.Equal(t, user.Setting, stored.Setting)
+			if test.proof {
+				// A refused password change still leaves its failed audit.
+				var audit model.AuditLog
+				require.NoError(t, model.LOG_DB.Where("action = ?", "user.password_change").Last(&audit).Error)
+				assert.False(t, audit.Success)
+				auditJSON, err := common.Marshal(audit)
+				require.NoError(t, err)
+				assert.NotContains(t, string(auditJSON), "finance-password!42")
+			}
+		})
+	}
+
+	t.Run("saves the interface language", func(t *testing.T) {
+		user, identity := setupSecurityEnrollmentTest(t)
+		result := decodeSecurityEnrollmentResponse(t, securityEnrollmentRequest(http.MethodPut, "/api/user/self", `{"language":"en"}`, "", identity, asFinance(UpdateSelf)))
+		require.True(t, result.Success, result.Message)
+		stored, err := model.GetUserById(user.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, "en", stored.GetSetting().Language)
+	})
+
+	t.Run("changes the password and ends the other sessions", func(t *testing.T) {
+		user, identity := setupSecurityEnrollmentTest(t)
+		other, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "other-device")
+		require.NoError(t, err)
+		otherIdentity, err := service.ParseAccessToken(other.AccessToken)
+		require.NoError(t, err)
+		proof := issueSecurityEnrollmentProof(t, identity, passwordChange, service.VerificationMethodPassword)
+		response := securityEnrollmentRequest(http.MethodPut, "/api/user/self", `{"password":"finance-password!42","original_password":"enrollment-password"}`, proof, identity, asFinance(UpdateSelf))
+		var result struct {
+			Success bool `json:"success"`
+			Data    struct {
+				AccessToken string `json:"access_token"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+		require.True(t, result.Success, response.Body.String())
+		currentIdentity, err := service.ParseAccessToken(result.Data.AccessToken)
+		require.NoError(t, err)
+		_, _, err = service.ValidateLoginSession(currentIdentity)
+		require.NoError(t, err)
+		_, _, err = service.ValidateLoginSession(otherIdentity)
+		require.Error(t, err)
+		stored, err := model.GetUserById(user.Id, true)
+		require.NoError(t, err)
+		assert.True(t, common.ValidatePasswordAndHash("finance-password!42", stored.Password))
+	})
+}
+
 func TestSecurityAccountPasswordPolicyAndHashCompatibility(t *testing.T) {
 	t.Setenv("ACCOUNT_PASSWORD_HASH_ALGORITHM", "argon2id")
 	for _, test := range []struct {

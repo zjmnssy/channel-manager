@@ -381,6 +381,11 @@ func SearchUsers(c *gin.Context) {
 }
 
 func canManageTargetRole(myRole int, targetRole int) bool {
+	// A platform finance user sees every bill, so only the super administrator
+	// manages one.
+	if targetRole == common.RolePlatformFinanceUser {
+		return myRole == common.RoleRootUser
+	}
 	return myRole == common.RoleRootUser || myRole > targetRole
 }
 
@@ -817,6 +822,10 @@ func UpdateSelf(c *gin.Context) {
 			recordUserSecurityAudit(c, c.GetInt("id"), "user.password_change", map[string]any{"success": succeeded, "notification_failed": notificationFailed})
 		}()
 	}
+	if c.GetInt("role") == common.RolePlatformFinanceUser && !platformFinanceSelfUpdateAllowed(requestData, passwordRequested) {
+		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
+		return
+	}
 	// 检查是否是用户设置更新请求 (sidebar_modules 或 language)
 	if sidebarModules, sidebarExists := requestData["sidebar_modules"]; sidebarExists && !passwordRequested {
 		userId := c.GetInt("id")
@@ -946,6 +955,25 @@ func UpdateSelf(c *gin.Context) {
 	return
 }
 
+// platformFinanceSelfUpdateAllowed reports whether a platform finance user may
+// make this change to its own account: a request either changes only the
+// password, optionally with the original one that the change checks, or saves
+// only the interface language. Nothing may ride along, because
+// model.ChangeUserPassword also applies a username or display name sent with
+// the password.
+func platformFinanceSelfUpdateAllowed(requestData map[string]any, passwordRequested bool) bool {
+	if !passwordRequested {
+		_, languageRequested := requestData["language"]
+		return languageRequested && len(requestData) == 1
+	}
+	for field := range requestData {
+		if field != "password" && field != "original_password" {
+			return false
+		}
+	}
+	return true
+}
+
 func DeleteUser(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -958,7 +986,7 @@ func DeleteUser(c *gin.Context) {
 		return
 	}
 	myRole := c.GetInt("role")
-	if myRole <= originUser.Role {
+	if myRole <= originUser.Role || (originUser.Role == common.RolePlatformFinanceUser && myRole != common.RoleRootUser) {
 		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
@@ -1045,6 +1073,10 @@ func CreateUser(c *gin.Context) {
 		common.ApiErrorT(c, "Only the super administrator can create channel suppliers")
 		return
 	}
+	if user.Role == common.RolePlatformFinanceUser && myRole != common.RoleRootUser {
+		common.ApiErrorT(c, "Only the super administrator can create platform finance users")
+		return
+	}
 	auditParams := map[string]any{"role": user.Role}
 	// A channel supplier comes with the discount the platform pays it; other
 	// roles get none.
@@ -1055,9 +1087,9 @@ func CreateUser(c *gin.Context) {
 		}
 		auditParams["payable_discount"] = *payableDiscount
 	}
-	// Creating an administrator or a channel supplier grants privilege just
-	// like promoting one or setting one.
-	if user.Role >= common.RoleAdminUser || user.Role == common.RoleChannelSupplierUser {
+	// Creating an administrator, a channel supplier or a platform finance user
+	// grants privilege, just as promoting a user or setting a supplier does.
+	if user.Role >= common.RoleAdminUser || user.Role == common.RoleChannelSupplierUser || user.Role == common.RolePlatformFinanceUser {
 		authorization := requireAdminUserProof(c, service.VerificationScopeAdminUserCreate, service.AdminUserCreateContext{Role: user.Role})
 		if authorization == nil {
 			return
@@ -1208,6 +1240,13 @@ func ManageUser(c *gin.Context) {
 		})
 		return
 	case "promote":
+		// A platform finance account no longer needed is disabled or deleted;
+		// it never takes another role, or a promotion and then a demotion
+		// would turn it into a common user.
+		if user.Role == common.RolePlatformFinanceUser {
+			common.ApiErrorT(c, "The role of a platform finance user cannot be changed")
+			return
+		}
 		if myRole != common.RoleRootUser {
 			common.ApiErrorT(c, "Regular administrators cannot promote other users to administrator")
 			return
@@ -1218,6 +1257,10 @@ func ManageUser(c *gin.Context) {
 		}
 		user.Role = common.RoleAdminUser
 	case "demote":
+		if user.Role == common.RolePlatformFinanceUser {
+			common.ApiErrorT(c, "The role of a platform finance user cannot be changed")
+			return
+		}
 		if user.Role == common.RoleRootUser {
 			common.ApiErrorT(c, "Cannot demote super administrator user")
 			return

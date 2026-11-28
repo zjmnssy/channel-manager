@@ -694,6 +694,124 @@ func TestChannelSupplierPayableDiscount(t *testing.T) {
 	})
 }
 
+// TestPlatformFinanceUserManagement pins who manages a platform finance user,
+// whose account sees every bill: only the super administrator creates one, with
+// a step-up proof, and manages it afterwards; a regular administrator cannot
+// even read it, not even holding a valid proof. Its role never changes, and
+// disabling or deleting it ends its sessions at once.
+func TestPlatformFinanceUserManagement(t *testing.T) {
+	_, identity, target := setupAdminUserTest(t)
+	// Creating a user clears its own permission rules, reloads the policy and
+	// adds an authz sync task for the other nodes.
+	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.SystemTask{}))
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = false
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	require.NoError(t, authz.Init(model.DB))
+	require.NoError(t, model.DB.Model(target).Update("role", common.RolePlatformFinanceUser).Error)
+	targetParams := gin.Params{{Key: "id", Value: fmt.Sprint(target.Id)}}
+	manageProof := func(t *testing.T, action string) string {
+		t.Helper()
+		context := fmt.Sprintf(`{"user_id":%d,"action":%q}`, target.Id, action)
+		return issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(context)}, service.VerificationMethodPassword)
+	}
+	deleteProof := func(t *testing.T) string {
+		t.Helper()
+		context := fmt.Sprintf(`{"user_id":%d}`, target.Id)
+		return issueSecurityEnrollmentProof(t, identity, service.VerificationOperation{Scope: service.VerificationScopeAdminUserDelete, Context: []byte(context)}, service.VerificationMethodPassword)
+	}
+
+	t.Run("an administrator cannot read, edit, disable or delete a finance user", func(t *testing.T) {
+		for _, test := range []struct {
+			name, method, path, body, proof, message string
+			params                                   gin.Params
+			handler                                  gin.HandlerFunc
+		}{
+			{name: "read", method: http.MethodGet, path: "/api/user/:id", params: targetParams, handler: GetUser, message: "No permission to access users of same or higher level"},
+			{name: "edit", method: http.MethodPut, path: "/api/user/", body: fmt.Sprintf(`{"id":%d,"username":"managed-user","display_name":"changed"}`, target.Id), handler: UpdateUser, message: "No permission to update users of same or higher permission level"},
+			{name: "disable", method: http.MethodPost, path: "/api/user/manage", body: fmt.Sprintf(`{"id":%d,"action":"disable"}`, target.Id), proof: manageProof(t, "disable"), handler: ManageUser, message: "No permission to update users of same or higher permission level"},
+			{name: "delete", method: http.MethodDelete, path: "/api/user/:id", params: targetParams, proof: deleteProof(t), handler: DeleteUser, message: "No permission to update users of same or higher permission level"},
+		} {
+			result := decodeSecurityEnrollmentResponse(t, adminUserRequest(test.method, test.path, test.body, test.proof, identity, common.RoleAdminUser, test.params, test.handler))
+			assert.False(t, result.Success, test.name)
+			assert.Equal(t, test.message, result.MessageKey, test.name)
+		}
+		stored, err := model.GetUserById(target.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, common.RolePlatformFinanceUser, stored.Role)
+		assert.Equal(t, common.UserStatusEnabled, stored.Status)
+		assert.Equal(t, target.DisplayName, stored.DisplayName)
+	})
+
+	t.Run("only the super administrator creates a finance user, with a proof", func(t *testing.T) {
+		body := `{"username":"new-finance","password":"finance-password-1","role":3}`
+		create := service.VerificationOperation{Scope: service.VerificationScopeAdminUserCreate, Context: []byte(`{"role":3}`)}
+		proof := issueSecurityEnrollmentProof(t, identity, create, service.VerificationMethodPassword)
+		result := decodeSecurityEnrollmentResponse(t, adminUserRequest(http.MethodPost, "/api/user/", body, proof, identity, common.RoleAdminUser, nil, CreateUser))
+		assert.False(t, result.Success)
+		assert.Equal(t, "Only the super administrator can create platform finance users", result.MessageKey)
+		result = decodeSecurityEnrollmentResponse(t, adminUserRequest(http.MethodPost, "/api/user/", body, "", identity, common.RoleRootUser, nil, CreateUser))
+		assert.Equal(t, "SECURITY_PROOF_REQUIRED", result.Code)
+		var count int64
+		require.NoError(t, model.DB.Model(&model.User{}).Where("username = ?", "new-finance").Count(&count).Error)
+		assert.Zero(t, count)
+
+		// The administrator is refused before the proof is consumed: the same
+		// verified identity still uses it as the super administrator.
+		result = decodeSecurityEnrollmentResponse(t, adminUserRequest(http.MethodPost, "/api/user/", body, proof, identity, common.RoleRootUser, nil, CreateUser))
+		require.True(t, result.Success, result.Message)
+		var created model.User
+		require.NoError(t, model.DB.Where("username = ?", "new-finance").First(&created).Error)
+		assert.Equal(t, common.RolePlatformFinanceUser, created.Role)
+		var audit model.AuditLog
+		require.NoError(t, model.LOG_DB.Where("action = ?", "user.create").Last(&audit).Error)
+		require.NotNil(t, audit.Other.Op)
+		params, err := common.Marshal(audit.Other.Op.Params)
+		require.NoError(t, err)
+		assert.JSONEq(t, fmt.Sprintf(`{"role":3,"username":"new-finance","target_user_id":%d,"verification_method":"password"}`, created.Id), string(params))
+	})
+
+	t.Run("the role of a finance user cannot be changed", func(t *testing.T) {
+		for _, action := range []string{"promote", "demote"} {
+			body := fmt.Sprintf(`{"id":%d,"action":%q}`, target.Id, action)
+			result := decodeSecurityEnrollmentResponse(t, adminUserRequest(http.MethodPost, "/api/user/manage", body, manageProof(t, action), identity, common.RoleRootUser, nil, ManageUser))
+			assert.False(t, result.Success, action)
+			assert.Equal(t, "The role of a platform finance user cannot be changed", result.MessageKey, action)
+		}
+		stored, err := model.GetUserById(target.Id, false)
+		require.NoError(t, err)
+		assert.Equal(t, common.RolePlatformFinanceUser, stored.Role)
+		assert.EqualValues(t, 1, stored.AuthVersion)
+	})
+
+	t.Run("disabling or deleting a finance user ends its sessions", func(t *testing.T) {
+		newTargetSession := func(t *testing.T) service.AuthIdentity {
+			t.Helper()
+			bundle, err := service.CreateLoginSession(target.Id, "password", "127.0.0.1", "finance-session")
+			require.NoError(t, err)
+			session, err := service.ParseAccessToken(bundle.AccessToken)
+			require.NoError(t, err)
+			return session
+		}
+		session := newTargetSession(t)
+		body := fmt.Sprintf(`{"id":%d,"action":"disable"}`, target.Id)
+		result := decodeSecurityEnrollmentResponse(t, adminUserRequest(http.MethodPost, "/api/user/manage", body, manageProof(t, "disable"), identity, common.RoleRootUser, nil, ManageUser))
+		require.True(t, result.Success, result.Message)
+		_, _, err := service.ValidateLoginSession(session)
+		assert.ErrorIs(t, err, service.ErrLoginSessionRevoked)
+
+		require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", target.Id).Update("status", common.UserStatusEnabled).Error)
+		session = newTargetSession(t)
+		// A hard deletion also writes these tables: the user's identity claims
+		// and tokens, and the creator of the user's channels.
+		require.NoError(t, model.DB.AutoMigrate(&model.ExternalIdentityClaim{}, &model.Token{}, &model.Channel{}))
+		result = decodeSecurityEnrollmentResponse(t, adminUserRequest(http.MethodDelete, "/api/user/:id", "", deleteProof(t), identity, common.RoleRootUser, targetParams, DeleteUser))
+		require.True(t, result.Success, result.Message)
+		_, _, err = service.ValidateLoginSession(session)
+		assert.Error(t, err)
+	})
+}
+
 func TestAdminUserBindingProofDistinguishesBuiltInAndCustomBindings(t *testing.T) {
 	_, identity, target := setupAdminUserTest(t)
 	require.NoError(t, model.DB.Create(&model.UserOAuthBinding{UserId: target.Id, ProviderId: 7, ProviderUserId: "provider-user"}).Error)

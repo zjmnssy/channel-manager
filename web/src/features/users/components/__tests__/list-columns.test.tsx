@@ -77,6 +77,7 @@ const users = [
   makeUser(3, 'supplier-without-discount', 5, null),
   makeUser(4, 'former-supplier', 1, 0.9),
   makeUser(5, 'admin-user', 10, null),
+  makeUser(6, 'finance-user', 3, null),
 ]
 
 beforeEach(() => {
@@ -187,6 +188,14 @@ it.each([
     expect(getPayableDiscountCell(username).textContent).toBe(expected)
   }
 )
+
+it('labels a platform finance user with its role', async () => {
+  await renderUsers()
+
+  expect(
+    within(getUserRow('finance-user')).getByText('Platform Finance')
+  ).toBeInTheDocument()
+})
 
 it('shows a supplier discount once per row instead of repeating it under the role', async () => {
   await renderUsers()

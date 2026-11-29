@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Shield, Truck, User, Users } from 'lucide-react'
+import { Calculator, Shield, Truck, User, Users } from 'lucide-react'
 
 import type { User as UserType } from './types'
 
@@ -68,6 +68,7 @@ export const getUserStatusOptions = (t: (key: string) => string) => [
 
 export const USER_ROLE = {
   USER: 1,
+  PLATFORM_FINANCE: 3,
   CHANNEL_SUPPLIER: 5,
   ADMIN: 10,
   ROOT: 100,
@@ -78,6 +79,11 @@ export const USER_ROLES = {
     labelKey: 'User',
     value: USER_ROLE.USER,
     icon: User,
+  },
+  [USER_ROLE.PLATFORM_FINANCE]: {
+    labelKey: 'Platform Finance',
+    value: USER_ROLE.PLATFORM_FINANCE,
+    icon: Calculator,
   },
   [USER_ROLE.CHANNEL_SUPPLIER]: {
     labelKey: 'Channel Supplier',
@@ -98,6 +104,11 @@ export const USER_ROLES = {
 
 export const getUserRoleOptions = (t: (key: string) => string) => [
   { label: t('User'), value: String(USER_ROLE.USER), icon: User },
+  {
+    label: t('Platform Finance'),
+    value: String(USER_ROLE.PLATFORM_FINANCE),
+    icon: Calculator,
+  },
   {
     label: t('Channel Supplier'),
     value: String(USER_ROLE.CHANNEL_SUPPLIER),

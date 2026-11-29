@@ -174,6 +174,9 @@ export function UsersMutateDrawer({
   const roleOptions = [
     { value: '1', label: t('Common User') },
     ...(canEditAdminPermissions
+      ? [{ value: '3', label: t('Platform Finance') }]
+      : []),
+    ...(canEditAdminPermissions
       ? [{ value: '5', label: t('Channel Supplier') }]
       : []),
     { value: '10', label: t('Admin') },
@@ -254,6 +257,17 @@ export function UsersMutateDrawer({
           if (!proof) return
           proofToken = proof.proof_token
         }
+      } else if (payload.role === ROLE.PLATFORM_FINANCE) {
+        const proof = await requestVerification({
+          scope: 'admin.user.create',
+          context: { role: ROLE.PLATFORM_FINANCE },
+          title: t('Verify to create platform finance user'),
+          description: t(
+            'Confirm your identity before creating a platform finance account.'
+          ),
+        })
+        if (!proof) return
+        proofToken = proof.proof_token
       } else if (payload.role === ROLE.CHANNEL_SUPPLIER) {
         const proof = await requestVerification({
           scope: 'admin.user.create',

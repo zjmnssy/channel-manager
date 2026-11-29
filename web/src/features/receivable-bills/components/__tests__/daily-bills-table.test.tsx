@@ -178,6 +178,9 @@ describe('DailyBillsTable', () => {
       'Sync Result',
       'Sync Time',
     ])
+    expect(
+      screen.queryByRole('button', { name: 'Resync' })
+    ).not.toBeInTheDocument()
   })
 
   it('shows amounts only for successful bills', async () => {
@@ -270,10 +273,6 @@ describe('DailyBillsTable', () => {
 })
 
 describe('receivable bills route', () => {
-  afterEach(() => {
-    useAuthStore.setState(useAuthStore.getInitialState(), true)
-  })
-
   it('redirects administrators who are not super administrators', () => {
     useAuthStore.getState().auth.setUser({ id: 1, username: 'a', role: 10 })
     const beforeLoad = ReceivableBillsRoute.options.beforeLoad as () => void

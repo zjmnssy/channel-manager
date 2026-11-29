@@ -53,8 +53,8 @@ async function renderPage(initialUrl = '/receivable-bills/') {
   })
   vi.mocked(billApi.getReceivableBillTrend).mockResolvedValue({
     success: true,
-    data: { points: [], sites: [] },
-  } as never)
+    data: { view: 'day', labels: [], series: [], missing_count: 0 },
+  })
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {}, initAsync: false })
   const client = new QueryClient({

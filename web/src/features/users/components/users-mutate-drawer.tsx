@@ -174,10 +174,10 @@ export function UsersMutateDrawer({
   const roleOptions = [
     { value: '1', label: t('Common User') },
     ...(canEditAdminPermissions
-      ? [{ value: '3', label: t('Platform Finance') }]
-      : []),
-    ...(canEditAdminPermissions
-      ? [{ value: '5', label: t('Channel Supplier') }]
+      ? [
+          { value: '3', label: t('Platform Finance') },
+          { value: '5', label: t('Channel Supplier') },
+        ]
       : []),
     { value: '10', label: t('Admin') },
   ]

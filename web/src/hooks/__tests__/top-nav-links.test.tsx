@@ -29,26 +29,29 @@ import { useTopNavLinks } from '../use-top-nav-links'
 
 // Every header module is enabled and open to visitors, so only the role
 // decides which links appear.
-const ALL_HEADER_NAV_MODULES = JSON.stringify({
+const ALL_HEADER_NAV_MODULES = {
   home: true,
   console: true,
   pricing: { enabled: true, requireAuth: false },
   rankings: { enabled: true, requireAuth: false },
   docs: true,
   about: true,
-})
+}
 
 afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
 })
 
-function topNavHrefsFor(user: AuthUser) {
+function topNavHrefsFor(
+  user: AuthUser,
+  headerNavModules = ALL_HEADER_NAV_MODULES
+) {
   useAuthStore.getState().auth.setUser(user)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   client.setQueryData(STATUS_QUERY_KEY, {
-    HeaderNavModules: ALL_HEADER_NAV_MODULES,
+    HeaderNavModules: JSON.stringify(headerNavModules),
   })
   function Wrapper(props: { children: ReactNode }) {
     return (
@@ -70,6 +73,15 @@ describe('top navigation links by role', () => {
         role: ROLE.PLATFORM_FINANCE,
       })
     ).toEqual(['/dashboard'])
+  })
+
+  it('offers a platform finance user no links when the console module is off', () => {
+    expect(
+      topNavHrefsFor(
+        { id: 7, username: 'finance', role: ROLE.PLATFORM_FINANCE },
+        { ...ALL_HEADER_NAV_MODULES, console: false }
+      )
+    ).toEqual([])
   })
 
   it('offers a common user every enabled header module', () => {

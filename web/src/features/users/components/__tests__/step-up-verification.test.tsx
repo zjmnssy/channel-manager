@@ -292,27 +292,38 @@ it('root creating a platform finance user sends the create request only with a p
   )
 })
 
-it('cancelling verification while creating a channel supplier sends no create request', async () => {
-  mockVerification('admin.user.create', 'create-proof')
-  const post = vi.spyOn(api, 'post')
-  renderCreateDrawer(100)
-  await userEvent.type(await screen.findByLabelText('Username'), 'new-supplier')
-  await userEvent.type(screen.getByLabelText('Password'), 'Str0ng-Passw0rd!')
-  await userEvent.click(screen.getByRole('combobox', { name: 'Role' }))
-  await userEvent.click(
-    await screen.findByRole('option', { name: 'Channel Supplier' })
-  )
-  await userEvent.type(screen.getByLabelText('Payable Discount'), '0.85')
-  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await screen.findByLabelText('Authenticator code or backup code')
-  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-  await waitFor(() =>
-    expect(
-      screen.queryByLabelText('Authenticator code or backup code')
-    ).not.toBeInTheDocument()
-  )
-  expect(post).not.toHaveBeenCalled()
-})
+it.each([
+  ['a channel supplier', 'Channel Supplier', '0.85'],
+  ['a platform finance user', 'Platform Finance', undefined],
+])(
+  'cancelling verification while creating %s sends no create request',
+  async (_, roleOption, payableDiscount) => {
+    mockVerification('admin.user.create', 'create-proof')
+    const post = vi.spyOn(api, 'post')
+    renderCreateDrawer(100)
+    await userEvent.type(await screen.findByLabelText('Username'), 'new-user')
+    await userEvent.type(screen.getByLabelText('Password'), 'Str0ng-Passw0rd!')
+    await userEvent.click(screen.getByRole('combobox', { name: 'Role' }))
+    await userEvent.click(
+      await screen.findByRole('option', { name: roleOption })
+    )
+    if (payableDiscount) {
+      await userEvent.type(
+        screen.getByLabelText('Payable Discount'),
+        payableDiscount
+      )
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByLabelText('Authenticator code or backup code')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByLabelText('Authenticator code or backup code')
+      ).not.toBeInTheDocument()
+    )
+    expect(post).not.toHaveBeenCalled()
+  }
+)
 
 it('creating a channel supplier without a payable discount shows the message and sends nothing', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })

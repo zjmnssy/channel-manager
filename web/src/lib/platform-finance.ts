@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
 // The console entry, which forwards platform finance to the daily receivable
 // bills, and the two bill pages it reads.
 const PLATFORM_FINANCE_PAGES = new Set([

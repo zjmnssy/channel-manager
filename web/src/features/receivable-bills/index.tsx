@@ -32,10 +32,12 @@ export function ReceivableBills() {
   const { t } = useTranslation()
   const navigate = route.useNavigate()
   const platformFinance = useIsPlatformFinance()
-  const searchTab = route.useSearch().tab
+  let tab = route.useSearch().tab ?? 'trend'
   // Platform finance has only the daily bills; a URL asking for the trend
   // shows them too.
-  const tab = platformFinance || searchTab === 'daily' ? 'daily' : 'trend'
+  if (platformFinance) {
+    tab = 'daily'
+  }
 
   return (
     <SectionPageLayout fixedContent>

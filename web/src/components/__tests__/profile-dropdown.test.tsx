@@ -25,13 +25,17 @@ import {
 } from '@tanstack/react-router'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { type AuthUser, useAuthStore } from '@/stores/auth-store'
 
 import { ProfileDropdown } from '../profile-dropdown'
+
+beforeEach(() => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+})
 
 afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
@@ -77,6 +81,7 @@ test('the account menu offers no Wallet entry even when the wallet module is ena
 
   expect(entries).toContain('Profile')
   expect(entries).not.toContain('Wallet')
+  expect(entries).not.toContain('Change Password')
 })
 
 test('a platform finance user is offered only Change Password and Sign out', async () => {

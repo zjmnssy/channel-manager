@@ -55,6 +55,7 @@ import { useSidebarData } from '../use-sidebar-data'
 import { useSidebarView } from '../use-sidebar-view'
 
 beforeEach(() => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   vi.stubGlobal('localStorage', {
     getItem: () => null,
     setItem: () => undefined,

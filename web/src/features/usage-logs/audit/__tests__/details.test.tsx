@@ -424,6 +424,11 @@ it.each([
     ['Enabled', '0 / 3'],
   ],
   ['user.create', { username: 'alice', role: 10 }, ['admin', 'alice']],
+  [
+    'user.create',
+    { username: 'fin', role: 3 },
+    ['platform_finance', 'fin', 'Created user fin (role platform_finance)'],
+  ],
 ])(
   'formats known parameters for %s without losing zero or false',
   async (action, params, values) => {

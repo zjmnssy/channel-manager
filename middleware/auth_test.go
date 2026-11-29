@@ -626,10 +626,10 @@ func TestChannelSupplierAuth(t *testing.T) {
 
 // TestPlatformFinanceAuthGate drives the gates with sessions of every role and
 // with access tokens: a platform finance user reaches the bill reads opened to
-// it and the routes of its self-service password change, and no other
-// user-level route; RequireRootOr admits root users and the listed roles only;
-// and a platform finance user, like a channel supplier, is refused with an
-// access token.
+// it and the routes of its self-service, and no other user-level route;
+// RequireRootOr admits root users and the listed roles only; a platform
+// finance user, like a channel supplier, is refused with an access token; and
+// optional authentication leaves a platform finance user anonymous.
 func TestPlatformFinanceAuthGate(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
 	gin.SetMode(gin.TestMode)
@@ -645,6 +645,7 @@ func TestPlatformFinanceAuthGate(t *testing.T) {
 	api.GET("/receivable_bill/daily", PlatformFinanceAuth(), RequireRootOr(common.RolePlatformFinanceUser), ok)
 	api.GET("/payable_bill/providers", PlatformFinanceAuth(), RequireRootOr(common.RoleChannelSupplierUser, common.RolePlatformFinanceUser), ok)
 	api.GET("/payable_bill/usages", ChannelSupplierAuth(), RequireRootOr(common.RoleChannelSupplierUser), ok)
+	api.GET("/pricing", TryUserAuth(), func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"id": c.GetInt("id")}) })
 	request := func(method, path, token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -706,6 +707,27 @@ func TestPlatformFinanceAuthGate(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	// Optional authentication, which the OAuth binding flow also goes through,
+	// leaves a platform finance user anonymous with a session or a token alike.
+	for _, test := range []struct {
+		credential string
+		wantID     int
+	}{
+		{credential: "platform finance session"},
+		{credential: "platform finance scoped PAT"},
+		{credential: "common user session", wantID: users[common.RoleCommonUser].Id},
+	} {
+		t.Run(test.credential+" GET /api/pricing", func(t *testing.T) {
+			response := request(http.MethodGet, "/api/pricing", credentials[test.credential])
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var body struct {
+				ID int `json:"id"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+			assert.Equal(t, test.wantID, body.ID)
+		})
 	}
 }
 

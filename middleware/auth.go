@@ -50,12 +50,12 @@ func validUserInfo(username string, role int) bool {
 	return true
 }
 
-// platformFinancePasswordRoutes lists, by method and gin full path, the only
-// user-level routes a platform finance user may call: those of its
-// self-service password change, which reads the verification methods, verifies
-// the original password and submits the new one. Saving the interface language
-// also goes through PUT /api/user/self.
-var platformFinancePasswordRoutes = map[string]bool{
+// platformFinanceSelfServiceRoutes lists, by method and gin full path, the
+// only user-level routes a platform finance user may call: those of its two
+// self-service abilities. Its password change reads the verification methods,
+// verifies the original password and submits the new one; saving its
+// interface language also goes through PUT /api/user/self.
+var platformFinanceSelfServiceRoutes = map[string]bool{
 	"GET /api/verify/methods": true,
 	"POST /api/verify":        true,
 	"PUT /api/user/self":      true,
@@ -79,9 +79,9 @@ func authHelper(c *gin.Context, minRole int, auditWrites bool) {
 		return
 	}
 	// A platform finance user reaches only the gates opened to it: every
-	// user-level route but those of its password change is closed.
+	// user-level route but those of its self-service is closed.
 	if user.Role == common.RolePlatformFinanceUser && minRole < common.RolePlatformFinanceUser &&
-		!platformFinancePasswordRoutes[c.Request.Method+" "+c.FullPath()] {
+		!platformFinanceSelfServiceRoutes[c.Request.Method+" "+c.FullPath()] {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
 		return
 	}
@@ -140,6 +140,14 @@ func TryUserAuth() func(c *gin.Context) {
 		if err != nil {
 			writeDashboardAuthError(c, err)
 			return
+		}
+		// A platform finance user has two self-service abilities only, changing
+		// its password and saving its interface language, and optional
+		// authentication must not give it more: through the OAuth flow it could
+		// bind a third-party login it can neither see nor unbind. Its session
+		// or token leaves the request anonymous.
+		if credentialKind != dashboardCredentialUnmatched && user.Role == common.RolePlatformFinanceUser {
+			credentialKind = dashboardCredentialUnmatched
 		}
 		// Optional authentication never elevates a token beyond its grant: a
 		// token the route would reject leaves the request anonymous.

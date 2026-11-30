@@ -24,16 +24,22 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 // Every sign-in and every "Console" link opens /dashboard. Overview and
 // Dashboard are hidden from the menus, so users who may read channels land on
 // Channels and everyone else lands on Usage Logs. Administrators are judged by
 // the grant too: the channel list rejects one whose read grant was revoked.
+// Platform finance lands on the daily receivable bills whatever its grants.
 export const Route = createFileRoute('/_authenticated/dashboard/')({
   beforeLoad: () => {
+    const user = useAuthStore.getState().auth.user
+    if (user?.role === ROLE.PLATFORM_FINANCE) {
+      throw redirect({ to: '/receivable-bills', search: { tab: 'daily' } })
+    }
     const canReadChannels = hasPermission(
-      useAuthStore.getState().auth.user,
+      user,
       ADMIN_PERMISSION_RESOURCES.CHANNEL,
       ADMIN_PERMISSION_ACTIONS.READ
     )

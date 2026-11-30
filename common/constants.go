@@ -201,6 +201,8 @@ const (
 const (
 	RoleGuestUser  = 0
 	RoleCommonUser = 1
+	// RolePlatformFinanceUser only views and exports the daily receivable bills and the provider bills.
+	RolePlatformFinanceUser = 3
 	// RoleChannelSupplierUser can manage only the channels it created.
 	RoleChannelSupplierUser = 5
 	RoleAdminUser           = 10
@@ -208,7 +210,7 @@ const (
 )
 
 func IsValidateRole(role int) bool {
-	return role == RoleGuestUser || role == RoleCommonUser || role == RoleChannelSupplierUser || role == RoleAdminUser || role == RoleRootUser
+	return role == RoleGuestUser || role == RoleCommonUser || role == RolePlatformFinanceUser || role == RoleChannelSupplierUser || role == RoleAdminUser || role == RoleRootUser
 }
 
 var (

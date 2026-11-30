@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useNavigate } from '@tanstack/react-router'
-import { User, LogOut, Settings, ShieldCheck } from 'lucide-react'
-import { useMemo } from 'react'
+import { KeyRound, User, LogOut, Settings, ShieldCheck } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SignOutDialog } from '@/components/sign-out-dialog'
@@ -31,6 +31,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { ChangePasswordDialog } from '@/features/security/components/dialogs/change-password-dialog'
 import useDialogState from '@/hooks/use-dialog'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useUserDisplay } from '@/hooks/use-user-display'
@@ -44,9 +45,13 @@ export function ProfileDropdown() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [open, setOpen] = useDialogState()
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false)
   const user = useAuthStore((state) => state.auth.user)
   const { displayName, roleLabel } = useUserDisplay(user)
   const isSuperAdmin = user?.role === ROLE.SUPER_ADMIN
+  // Platform finance has no profile or security page, so it changes its
+  // password from this menu.
+  const isPlatformFinance = user?.role === ROLE.PLATFORM_FINANCE
   const isSecurityVisible = useIsSidebarModuleVisible('/security')
   const avatarName = user?.username || displayName
   const avatarFallback = getUserAvatarFallback(avatarName)
@@ -102,16 +107,25 @@ export function ProfileDropdown() {
 
           <DropdownMenuSeparator />
 
-          <DropdownMenuItem onClick={() => navigate({ to: '/profile' })}>
-            <User className='size-4' />
-            {t('Profile')}
-          </DropdownMenuItem>
-
-          {isSecurityVisible && (
-            <DropdownMenuItem onClick={() => navigate({ to: '/security' })}>
-              <ShieldCheck className='size-4' />
-              {t('Security & Access')}
+          {isPlatformFinance ? (
+            <DropdownMenuItem onClick={() => setChangePasswordOpen(true)}>
+              <KeyRound className='size-4' />
+              {t('Change Password')}
             </DropdownMenuItem>
+          ) : (
+            <>
+              <DropdownMenuItem onClick={() => navigate({ to: '/profile' })}>
+                <User className='size-4' />
+                {t('Profile')}
+              </DropdownMenuItem>
+
+              {isSecurityVisible && (
+                <DropdownMenuItem onClick={() => navigate({ to: '/security' })}>
+                  <ShieldCheck className='size-4' />
+                  {t('Security & Access')}
+                </DropdownMenuItem>
+              )}
+            </>
           )}
 
           {isSuperAdmin && (
@@ -138,6 +152,13 @@ export function ProfileDropdown() {
       </DropdownMenu>
 
       <SignOutDialog open={!!open} onOpenChange={setOpen} />
+      {isPlatformFinance && (
+        <ChangePasswordDialog
+          open={changePasswordOpen}
+          onOpenChange={setChangePasswordOpen}
+          username={user.username}
+        />
+      )}
     </>
   )
 }

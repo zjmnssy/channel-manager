@@ -294,3 +294,20 @@ it('being set again prefills the discount the account kept', async () => {
   )
   expect(await screen.findByLabelText('Payable Discount')).toHaveValue('0.9')
 })
+
+it('an administrator viewing a platform finance user gets no row actions', () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'viewer', role: 10 })
+  render(<DataTableRowActions row={{ original: makeTarget(3) } as Row<User>} />)
+  expect(
+    screen.queryByRole('button', { name: 'Open menu' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+})
+
+it('root viewing a platform finance user can manage it but is not offered Promote', async () => {
+  await openMenuAs(100, 3)
+  expect(screen.getByRole('menuitem', { name: 'Disable' })).toBeInTheDocument()
+  for (const name of ['Promote', 'Demote', 'Set as channel supplier']) {
+    expect(screen.queryByRole('menuitem', { name })).not.toBeInTheDocument()
+  }
+})

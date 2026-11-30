@@ -44,6 +44,8 @@ const ROOT_VIEW_KEY = '__root'
  * - Otherwise returns the root navigation, narrowed by:
  *     · admin-only group visibility (role-based);
  *     · `useSidebarConfig` (admin × user `sidebar_modules` overlay).
+ *   Platform finance sees only the items whose `allowedRoles` list it, so
+ *   its menu holds the two bill pages and no other group.
  *
  * Nested views are intentionally NOT passed through `useSidebarConfig`
  * — those filters target known dashboard URLs only, and gating is
@@ -60,15 +62,17 @@ export function useSidebarView(): ResolvedSidebarView {
 
   const rootNavGroups = useMemo<NavGroup[]>(() => {
     const role = userRole ?? ROLE.GUEST
-    const seesAdminGroup = role >= ROLE.ADMIN || role === ROLE.CHANNEL_SUPPLIER
+    const isPlatformFinance = role === ROLE.PLATFORM_FINANCE
+    const seesAdminGroup =
+      role >= ROLE.ADMIN || role === ROLE.CHANNEL_SUPPLIER || isPlatformFinance
     return configFilteredRoot
       .filter((group) => (group.id === 'admin' ? seesAdminGroup : true))
       .map((group) => {
-        const items = group.items.filter((item) =>
-          item.allowedRoles
-            ? item.allowedRoles.includes(role)
-            : item.requiredRole === undefined || role >= item.requiredRole
-        )
+        const items = group.items.filter((item) => {
+          if (item.allowedRoles) return item.allowedRoles.includes(role)
+          if (isPlatformFinance) return false
+          return item.requiredRole === undefined || role >= item.requiredRole
+        })
         return items.length === group.items.length ? group : { ...group, items }
       })
       .filter((group) => group.items.length > 0)

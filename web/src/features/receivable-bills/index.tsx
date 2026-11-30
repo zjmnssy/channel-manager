@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useIsPlatformFinance } from '@/hooks/use-admin'
 
 import { DailyBillsTable } from './components/daily-bills-table'
 import { TrendPanel } from './components/trend-panel'
@@ -30,7 +31,13 @@ const route = getRouteApi('/_authenticated/receivable-bills/')
 export function ReceivableBills() {
   const { t } = useTranslation()
   const navigate = route.useNavigate()
-  const tab = route.useSearch().tab === 'daily' ? 'daily' : 'trend'
+  const platformFinance = useIsPlatformFinance()
+  let tab = route.useSearch().tab ?? 'trend'
+  // Platform finance has only the daily bills; a URL asking for the trend
+  // shows them too.
+  if (platformFinance) {
+    tab = 'daily'
+  }
 
   return (
     <SectionPageLayout fixedContent>
@@ -46,7 +53,11 @@ export function ReceivableBills() {
             }}
           >
             <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-              <TabsTrigger value='trend'>{t('Consumption Trend')}</TabsTrigger>
+              {!platformFinance && (
+                <TabsTrigger value='trend'>
+                  {t('Consumption Trend')}
+                </TabsTrigger>
+              )}
               <TabsTrigger value='daily'>{t('Daily Bills')}</TabsTrigger>
             </TabsList>
           </Tabs>

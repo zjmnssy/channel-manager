@@ -119,15 +119,22 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Receivable Bills'),
             url: '/receivable-bills',
             icon: ReceiptText,
-            requiredRole: ROLE.SUPER_ADMIN,
+            // Platform finance reads the daily bills; administrators do not
+            // see the page.
+            allowedRoles: [ROLE.PLATFORM_FINANCE, ROLE.SUPER_ADMIN],
           },
           {
             title: t('Payable Bills'),
             url: '/payable-bills',
             icon: HandCoins,
             // Channel suppliers see their own channel usage details and
-            // provider bills; administrators do not see the page.
-            allowedRoles: [ROLE.CHANNEL_SUPPLIER, ROLE.SUPER_ADMIN],
+            // provider bills, and platform finance reads the provider bills;
+            // administrators do not see the page.
+            allowedRoles: [
+              ROLE.CHANNEL_SUPPLIER,
+              ROLE.PLATFORM_FINANCE,
+              ROLE.SUPER_ADMIN,
+            ],
           },
           {
             title: t('Provider Channel Mapping Rules'),

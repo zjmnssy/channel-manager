@@ -97,4 +97,24 @@ describe('console entry route', () => {
       })
     )
   })
+
+  it('sends a platform finance user to the daily receivable bills', () => {
+    // A channel read grant must not send platform finance to Channels.
+    useAuthStore.getState().auth.setUser({
+      id: 7,
+      username: 'finance',
+      role: ROLE.PLATFORM_FINANCE,
+      permissions: { admin_permissions: { channel: { read: true } } },
+    })
+    const beforeLoad = ConsoleEntryRoute.options.beforeLoad as () => void
+
+    expect(() => beforeLoad()).toThrow(
+      expect.objectContaining({
+        options: expect.objectContaining({
+          to: '/receivable-bills',
+          search: { tab: 'daily' },
+        }),
+      })
+    )
+  })
 })

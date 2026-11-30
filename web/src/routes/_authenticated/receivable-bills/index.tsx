@@ -45,7 +45,9 @@ export const Route = createFileRoute('/_authenticated/receivable-bills/')({
   beforeLoad: () => {
     const { auth } = useAuthStore.getState()
 
-    if (!auth.user || auth.user.role < ROLE.SUPER_ADMIN) {
+    // Platform finance sees only the daily bills; the page narrows its tabs.
+    const role = auth.user?.role ?? ROLE.GUEST
+    if (role < ROLE.SUPER_ADMIN && role !== ROLE.PLATFORM_FINANCE) {
       throw redirect({
         to: '/403',
       })

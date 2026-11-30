@@ -55,6 +55,7 @@ import { useSidebarData } from '../use-sidebar-data'
 import { useSidebarView } from '../use-sidebar-view'
 
 beforeEach(() => {
+  vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   vi.stubGlobal('localStorage', {
     getItem: () => null,
     setItem: () => undefined,
@@ -455,6 +456,15 @@ describe('Admin group visibility by role', () => {
 
     expect(adminItemTitles()).toEqual(['Channels', 'Payable Bills'])
     expect(adminItemTitles()).not.toContain('Channel Push')
+  })
+
+  it('shows a platform finance user only Receivable Bills and Payable Bills and no other group', async () => {
+    await renderSidebarFor(ROLE.PLATFORM_FINANCE)
+
+    expect(adminItemTitles()).toEqual(['Receivable Bills', 'Payable Bills'])
+    expect(
+      screen.getByRole('list', { name: 'Sidebar groups' }).children
+    ).toHaveLength(1)
   })
 
   it('lists the Admin group items available to administrators', async () => {

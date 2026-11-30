@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { useIsPlatformFinance } from '@/hooks/use-admin'
 import { useStatus } from '@/hooks/use-status'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
@@ -47,6 +48,7 @@ export function useTopNavLinks(): TopNavLink[] {
   const { t } = useTranslation()
   const { status } = useStatus()
   const { auth } = useAuthStore()
+  const isPlatformFinance = useIsPlatformFinance()
 
   // Parse HeaderNavModules
   const modules = useMemo(() => {
@@ -54,6 +56,12 @@ export function useTopNavLinks(): TopNavLink[] {
       status as Record<string, unknown> | null
     )
   }, [status])
+
+  // Platform finance works only on its bills, which the console opens.
+  if (isPlatformFinance) {
+    if (modules?.console === false) return []
+    return [{ title: t('Console'), href: '/dashboard' }]
+  }
 
   // Documentation link (may be external)
   const docsLink: string | undefined = status?.docs_link as string | undefined

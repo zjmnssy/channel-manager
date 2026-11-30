@@ -251,27 +251,79 @@ it('root creating a channel supplier sends the create request only with a proof 
   )
 })
 
-it('cancelling verification while creating a channel supplier sends no create request', async () => {
-  mockVerification('admin.user.create', 'create-proof')
-  const post = vi.spyOn(api, 'post')
+it('root creating a platform finance user sends the create request only with a proof bound to role 3', async () => {
+  const proof = mockVerification('admin.user.create', 'create-proof')
+  const post = vi.spyOn(api, 'post').mockImplementation(async (url) => {
+    if (url === '/api/verify') return proof
+    if (url === '/api/user/') return { data: { success: true } }
+    throw new Error(`Unexpected POST ${url}`)
+  })
   renderCreateDrawer(100)
-  await userEvent.type(await screen.findByLabelText('Username'), 'new-supplier')
+  await userEvent.type(await screen.findByLabelText('Username'), 'new-finance')
   await userEvent.type(screen.getByLabelText('Password'), 'Str0ng-Passw0rd!')
   await userEvent.click(screen.getByRole('combobox', { name: 'Role' }))
   await userEvent.click(
-    await screen.findByRole('option', { name: 'Channel Supplier' })
+    await screen.findByRole('option', { name: 'Platform Finance' })
   )
-  await userEvent.type(screen.getByLabelText('Payable Discount'), '0.85')
   await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
-  await screen.findByLabelText('Authenticator code or backup code')
-  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-  await waitFor(() =>
-    expect(
-      screen.queryByLabelText('Authenticator code or backup code')
-    ).not.toBeInTheDocument()
+  expect(post).not.toHaveBeenCalledWith(
+    '/api/user/',
+    expect.anything(),
+    expect.anything()
   )
-  expect(post).not.toHaveBeenCalled()
+  await completeTwoFactorVerification()
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/user/',
+      expect.objectContaining({ username: 'new-finance', role: 3 }),
+      expect.objectContaining({
+        headers: { 'X-Security-Proof': 'create-proof' },
+        singleUseAuthorization: true,
+      })
+    )
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/verify',
+    expect.objectContaining({
+      scope: 'admin.user.create',
+      context: { role: 3 },
+    }),
+    expect.anything()
+  )
 })
+
+it.each([
+  ['a channel supplier', 'Channel Supplier', '0.85'],
+  ['a platform finance user', 'Platform Finance', undefined],
+])(
+  'cancelling verification while creating %s sends no create request',
+  async (_, roleOption, payableDiscount) => {
+    mockVerification('admin.user.create', 'create-proof')
+    const post = vi.spyOn(api, 'post')
+    renderCreateDrawer(100)
+    await userEvent.type(await screen.findByLabelText('Username'), 'new-user')
+    await userEvent.type(screen.getByLabelText('Password'), 'Str0ng-Passw0rd!')
+    await userEvent.click(screen.getByRole('combobox', { name: 'Role' }))
+    await userEvent.click(
+      await screen.findByRole('option', { name: roleOption })
+    )
+    if (payableDiscount) {
+      await userEvent.type(
+        screen.getByLabelText('Payable Discount'),
+        payableDiscount
+      )
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByLabelText('Authenticator code or backup code')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByLabelText('Authenticator code or backup code')
+      ).not.toBeInTheDocument()
+    )
+    expect(post).not.toHaveBeenCalled()
+  }
+)
 
 it('creating a channel supplier without a payable discount shows the message and sends nothing', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
@@ -324,7 +376,7 @@ it('creating a channel supplier sends the payable discount with the create reque
   )
 })
 
-it('administrator opening the create drawer is not offered the Channel Supplier role', async () => {
+it('administrator opening the create drawer is not offered the Channel Supplier or Platform Finance role', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
   renderCreateDrawer(10)
   await userEvent.click(await screen.findByRole('combobox', { name: 'Role' }))
@@ -333,5 +385,8 @@ it('administrator opening the create drawer is not offered the Channel Supplier 
   ).toBeInTheDocument()
   expect(
     screen.queryByRole('option', { name: 'Channel Supplier' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('option', { name: 'Platform Finance' })
   ).not.toBeInTheDocument()
 })

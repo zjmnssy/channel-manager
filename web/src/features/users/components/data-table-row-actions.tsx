@@ -248,6 +248,12 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     return null
   }
 
+  // Administrators cannot touch platform finance accounts, so there is
+  // nothing to offer them on such a row.
+  if (user.role === USER_ROLE.PLATFORM_FINANCE && !viewerIsRoot) {
+    return null
+  }
+
   return (
     <div className='-ml-1.5 flex items-center gap-1'>
       <Tooltip>
@@ -298,7 +304,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
         )}
 
-        {!isAdmin && (
+        {!isAdmin && user.role !== USER_ROLE.PLATFORM_FINANCE && (
           <DropdownMenuItem onClick={() => handleManage('promote')}>
             {t('Promote')}
             <DropdownMenuShortcut>

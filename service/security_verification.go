@@ -221,11 +221,11 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		}
 		normalized = context
 	case VerificationScopeAdminUserCreate:
-		// Only accounts created with privilege need the proof: administrators
-		// and channel suppliers.
+		// Only accounts created with privilege need the proof: administrators,
+		// channel suppliers and platform finance users.
 		var context AdminUserCreateContext
 		if len(fields) != 1 || common.Unmarshal(fields["role"], &context.Role) != nil ||
-			(context.Role < common.RoleAdminUser && context.Role != common.RoleChannelSupplierUser) || !common.IsValidateRole(context.Role) {
+			(context.Role < common.RoleAdminUser && context.Role != common.RoleChannelSupplierUser && context.Role != common.RolePlatformFinanceUser) || !common.IsValidateRole(context.Role) {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
 		normalized = context

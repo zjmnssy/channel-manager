@@ -28,6 +28,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useIsPlatformFinance } from '@/hooks/use-admin'
 import { formatTimestampToDate } from '@/lib/format'
 
 import { BILL_STATUS_DISPLAY } from '../constants'
@@ -39,9 +40,10 @@ const EMPTY = '—'
 
 export function useDailyBillsColumns(): ColumnDef<ReceivableBill>[] {
   const { t } = useTranslation()
+  const platformFinance = useIsPlatformFinance()
 
-  return useMemo<ColumnDef<ReceivableBill>[]>(
-    () => [
+  return useMemo<ColumnDef<ReceivableBill>[]>(() => {
+    const columns: ColumnDef<ReceivableBill>[] = [
       {
         accessorKey: 'bill_date',
         header: t('Bill Date'),
@@ -134,12 +136,15 @@ export function useDailyBillsColumns(): ColumnDef<ReceivableBill>[] {
         header: t('Sync Time'),
         cell: ({ row }) => formatTimestampToDate(row.original.synced_at),
       },
-      {
+    ]
+    // Platform finance reads the bills but cannot resync them.
+    if (!platformFinance) {
+      columns.push({
         id: 'actions',
         header: () => <span className='sr-only'>{t('Actions')}</span>,
         cell: ({ row }) => <ResyncBillButton bill={row.original} />,
-      },
-    ],
-    [t]
-  )
+      })
+    }
+    return columns
+  }, [t, platformFinance])
 }

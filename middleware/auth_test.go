@@ -624,6 +624,113 @@ func TestChannelSupplierAuth(t *testing.T) {
 	}
 }
 
+// TestPlatformFinanceAuthGate drives the gates with sessions of every role and
+// with access tokens: a platform finance user reaches the bill reads opened to
+// it and the routes of its self-service, and no other user-level route;
+// RequireRootOr admits root users and the listed roles only; a platform
+// finance user, like a channel supplier, is refused with an access token; and
+// optional authentication leaves a platform finance user anonymous.
+func TestPlatformFinanceAuthGate(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	gin.SetMode(gin.TestMode)
+	ok := func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"success": true}) }
+	router := gin.New()
+	api := router.Group("/api")
+	api.GET("/verify/methods", UserAuth(), ok)
+	api.POST("/verify", UserAuth(), ok)
+	self := api.Group("/user").Group("/", UserAuth())
+	self.GET("/self", ok)
+	self.PUT("/self", ok)
+	api.GET("/token/", UserAuth(), ok)
+	api.GET("/receivable_bill/daily", PlatformFinanceAuth(), RequireRootOr(common.RolePlatformFinanceUser), ok)
+	api.GET("/payable_bill/providers", PlatformFinanceAuth(), RequireRootOr(common.RoleChannelSupplierUser, common.RolePlatformFinanceUser), ok)
+	api.GET("/payable_bill/usages", ChannelSupplierAuth(), RequireRootOr(common.RoleChannelSupplierUser), ok)
+	api.GET("/pricing", TryUserAuth(), func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"id": c.GetInt("id")}) })
+	request := func(method, path, token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+
+	users := map[int]*model.User{}
+	sessions := map[int]string{}
+	legacyTokens := map[int]string{}
+	for _, role := range []int{common.RoleCommonUser, common.RolePlatformFinanceUser, common.RoleChannelSupplierUser, common.RoleAdminUser, common.RoleRootUser} {
+		legacyTokens[role] = fmt.Sprintf("finance-gate-legacy-%d", role)
+		user := createMiddlewarePATUser(t, fmt.Sprintf("finance-gate-%d", role), legacyTokens[role])
+		require.NoError(t, model.DB.Model(user).Update("role", role).Error)
+		bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "finance-gate-test")
+		require.NoError(t, err)
+		users[role], sessions[role] = user, bundle.AccessToken
+	}
+	financePAT, _ := createMiddlewareScopedToken(t, users[common.RolePlatformFinanceUser].Id, 0, "profile:read")
+	supplierPAT, _ := createMiddlewareScopedToken(t, users[common.RoleChannelSupplierUser].Id, 0, "profile:read")
+	credentials := map[string]string{
+		"common user session":           sessions[common.RoleCommonUser],
+		"platform finance session":      sessions[common.RolePlatformFinanceUser],
+		"channel supplier session":      sessions[common.RoleChannelSupplierUser],
+		"administrator session":         sessions[common.RoleAdminUser],
+		"root session":                  sessions[common.RoleRootUser],
+		"platform finance scoped PAT":   financePAT,
+		"platform finance legacy token": legacyTokens[common.RolePlatformFinanceUser],
+		"channel supplier scoped PAT":   supplierPAT,
+	}
+
+	for _, test := range []struct {
+		credential string
+		routes     []string
+		status     int
+		code       string
+	}{
+		{credential: "platform finance session", routes: []string{"GET /api/user/self", "GET /api/token/", "GET /api/payable_bill/usages"}, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{credential: "platform finance session", routes: []string{"GET /api/verify/methods", "POST /api/verify", "PUT /api/user/self", "GET /api/receivable_bill/daily", "GET /api/payable_bill/providers"}, status: http.StatusOK},
+		{credential: "common user session", routes: []string{"GET /api/user/self"}, status: http.StatusOK},
+		{credential: "common user session", routes: []string{"GET /api/receivable_bill/daily"}, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{credential: "channel supplier session", routes: []string{"GET /api/receivable_bill/daily"}, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{credential: "administrator session", routes: []string{"GET /api/receivable_bill/daily"}, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{credential: "channel supplier session", routes: []string{"GET /api/payable_bill/providers"}, status: http.StatusOK},
+		{credential: "administrator session", routes: []string{"GET /api/payable_bill/providers"}, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+		{credential: "root session", routes: []string{"GET /api/receivable_bill/daily", "GET /api/payable_bill/providers"}, status: http.StatusOK},
+		{credential: "platform finance scoped PAT", routes: []string{"PUT /api/user/self"}, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED"},
+		{credential: "platform finance legacy token", routes: []string{"GET /api/receivable_bill/daily"}, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED"},
+		{credential: "channel supplier scoped PAT", routes: []string{"GET /api/payable_bill/providers"}, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED"},
+	} {
+		for _, route := range test.routes {
+			t.Run(test.credential+" "+route, func(t *testing.T) {
+				method, path, _ := strings.Cut(route, " ")
+				response := request(method, path, credentials[test.credential])
+				assert.Equal(t, test.status, response.Code, response.Body.String())
+				if test.code != "" {
+					assert.Contains(t, response.Body.String(), `"code":"`+test.code+`"`)
+				}
+			})
+		}
+	}
+
+	// Optional authentication, which the OAuth binding flow also goes through,
+	// leaves a platform finance user anonymous with a session or a token alike.
+	for _, test := range []struct {
+		credential string
+		wantID     int
+	}{
+		{credential: "platform finance session"},
+		{credential: "platform finance scoped PAT"},
+		{credential: "common user session", wantID: users[common.RoleCommonUser].Id},
+	} {
+		t.Run(test.credential+" GET /api/pricing", func(t *testing.T) {
+			response := request(http.MethodGet, "/api/pricing", credentials[test.credential])
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var body struct {
+				ID int `json:"id"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+			assert.Equal(t, test.wantID, body.ID)
+		})
+	}
+}
+
 func TestRequireAdminRole(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, test := range []struct {

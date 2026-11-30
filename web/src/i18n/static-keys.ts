@@ -927,6 +927,9 @@ export const STATIC_I18N_KEYS = [
   'Channel suppliers cannot change request plugins',
   'Base URL is not allowed: {{error}}',
   'Proxy is not allowed: {{error}}',
+  // Platform finance API errors.
+  'Only the super administrator can create platform finance users',
+  'The role of a platform finance user cannot be changed',
   // Third-party site labels, messages and API errors.
   'Native NewAPI',
   'Site created successfully',

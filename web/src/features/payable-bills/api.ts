@@ -30,6 +30,7 @@ import type {
   PayableProviderBillPage,
   PayablePullSite,
   PayablePullTask,
+  PayableResettleResult,
   PayableSettlement,
   PayableSettlementMethod,
   PayableSettlementQuery,
@@ -96,6 +97,21 @@ export async function listPayableProviderBills(
 ): Promise<ApiResponse<PayableProviderBillPage>> {
   const res = await api.get(`${BASE}/providers`, {
     params: { p: query.p, page_size: query.page_size, ...filterParams(query) },
+  })
+  return res.data
+}
+
+/**
+ * Re-settles one provider's bill of one day with the provider's current
+ * settlement method and payable discount, from the daily bills already synced.
+ */
+export async function resettlePayableProviderBill(
+  providerId: number,
+  billDate: number
+): Promise<ApiResponse<PayableResettleResult>> {
+  const res = await api.post(`${BASE}/providers/resettle`, {
+    provider_id: providerId,
+    bill_date: billDate,
   })
   return res.data
 }

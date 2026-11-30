@@ -31,6 +31,13 @@ export function useIsAdmin(): boolean {
 }
 
 /**
+ * Check if the current user is the super administrator
+ */
+export function useIsSuperAdmin(): boolean {
+  return useAuthStore((state) => state.auth.user?.role) === ROLE.SUPER_ADMIN
+}
+
+/**
  * Check if the current user is a channel supplier, whose pages show only the
  * supplier's own data
  */

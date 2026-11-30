@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -133,21 +134,21 @@ func payableSettlementMethods(db *gorm.DB, providerIDs []int) (map[int]string, e
 
 // settlePayableUsageDay 在把站点 siteID 在 billDate 的每日账单写成成功的事务 tx 里结算这一天（设计 5.2、5.3），quota、quotaPerUnit 取自这张日账单。
 // 站点是整站站点、没有冲突、且规则的提供商按使用明细结算时，保存（新建或覆盖）这一天的记录，折扣取提供商此刻的应付折扣（可为空）；
-// 否则删除这一天已有的记录（若有），这一天按渠道明细结算。
+// 否则删除这一天已有的记录（若有），这一天按渠道明细结算。settledTo 是保存的记录的提供商，这一天按渠道明细结算时为 0。
 // 先普通查询出已有记录，再按主键更新或删除、没有时新建；不按 (site_id, bill_date) 直接 DELETE 或 upsert：MySQL 可重复读下，
 // 前者对不存在的键留下间隙锁，后者对已存在的键留下临键锁，事务提交前会挡住键落在这个间隙里的其他站点同一天的结算。
 // 例外：同一站点同一天“删了马上又插”（上一次结算删除了记录，这一次又新建），而 InnoDB 还没清理旧的删除标记时，插入前的
 // 重复检查会对相邻间隙加共享临键锁，键落在这段间隙里的其他站点插入要等本事务提交（单向、毫秒级、不成环），所以“绝不等锁”不是不变量。
-func settlePayableUsageDay(tx *gorm.DB, siteID, billDate int, quota, quotaPerUnit, now int64) error {
+func settlePayableUsageDay(tx *gorm.DB, siteID, billDate int, quota, quotaPerUnit, now int64) (settledTo int, err error) {
 	wholeSites, err := payableWholeSites(tx, []int{siteID})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var provider *User
 	if len(wholeSites) == 1 && !wholeSites[0].Conflict {
 		methods, err := payableSettlementMethods(tx, []int{wholeSites[0].Provider.Id})
 		if err != nil {
-			return err
+			return 0, err
 		}
 		if methods[wholeSites[0].Provider.Id] == PayableSettlementUsage {
 			provider = &wholeSites[0].Provider
@@ -156,7 +157,7 @@ func settlePayableUsageDay(tx *gorm.DB, siteID, billDate int, quota, quotaPerUni
 
 	var existing PayableUsageSettlement
 	if err := tx.Select("id").Where("site_id = ? AND bill_date = ?", siteID, billDate).Limit(1).Find(&existing).Error; err != nil {
-		return err
+		return 0, err
 	}
 	switch {
 	case provider != nil && existing.Id != 0:
@@ -171,12 +172,15 @@ func settlePayableUsageDay(tx *gorm.DB, siteID, billDate int, quota, quotaPerUni
 		err = tx.Delete(&PayableUsageSettlement{}, existing.Id).Error
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if PayableSettlementHook != nil {
 		PayableSettlementHook(siteID, billDate)
 	}
-	return nil
+	if provider == nil {
+		return 0, nil
+	}
+	return provider.Id, nil
 }
 
 // payableUsageSettled 是“按使用明细结算的站点天”（设计 5.4）：使用明细结算记录 s 连上同站点同日期、当前状态为成功的每日账单 b。
@@ -347,4 +351,126 @@ func SetPayableSettlementMethod(providerID int, method string, now int64) (previ
 			Updates(map[string]any{"method": method, "updated_time": now}).Error
 	})
 	return previous, provider, err
+}
+
+// PayableResettleResult 是重新结算一个提供商一天的账单的结果。
+type PayableResettleResult struct {
+	ProviderName     string // 提供商此刻的用户名
+	SettlementMethod string // 提供商此刻的结算方式，没有记录时为渠道明细结算
+	UsageSites       int    // 重新结算后归这个提供商、按使用明细结算的站点数
+	UnsyncedSites    int    // 此刻应按使用明细结算给它、但这一天的每日账单存在且不是成功的站点数，这些站点暂按渠道明细结算
+	DeletedSites     int    // 这一天有它的记录、但站点已删除的站点数，这些站点保持原来的结算
+	// MovedSites 是这一天原来归它、重新结算后转给其他提供商的站点数：站点的“全部渠道”规则已改给别人，记录随之转给对方，对方当天的账单也变了
+	MovedSites int
+}
+
+// ResettlePayableProviderDay 按此刻的规则、结算方式与应付折扣，重新结算提供商 providerID 在 billDate 的账单。
+// 涉及的站点是这一天有它的使用明细结算记录的站点和它此刻的整站站点（有冲突的也算，要删掉旧记录）：每日账单成功的，用这张日账单
+// 做一次与同步成功时相同的结算（settlePayableUsageDay），记录可能新建、覆盖、删除，或在“全部渠道”规则已改给别人时转给别人；
+// 每日账单不存在或不是成功的、站点已删除的，记录不动（与重新同步拒绝已删除站点一致）。不请求站点，不改渠道明细。
+// 提供商必须此刻是渠道供应商（已禁用的也算），否则返回 ErrPayableProviderInvalid。
+//
+// 事务外只找出涉及的站点和要锁的日账单。事务的第一条语句按主键升序锁住这些日账单，结算方式、站点是否已删除、整站与冲突都在锁之后读，
+// 结果里的计数与实际保存的一致。与写同一张日账单的重新同步、重试成功（FinishReceivableRow 先更新这一行再结算）在行锁上串行，后提交的
+// 一方按它看到的额度结算，不会用旧额度覆盖新额度。MySQL 可重复读下一致性读的快照在第一次普通读取时建立，先加锁再读，快照就包含加锁前
+// 已提交的一切。日账单锁按主键锁已存在的行，只有记录锁；按升序加锁，同时进行的重新结算在日账单锁上不会互相死锁。
+// 结算记录这一层不保证不死锁：一个事务要写多个站点的记录，settlePayableUsageDay 所说的共享临键锁例外可能与同一天其他站点的结算成环。
+// 按站点升序结算（与唯一索引 (site_id, bill_date) 同一天内的顺序一致）能减少这种情况；万一 InnoDB 判定死锁，整个重新结算回滚并返回错误，
+// 不留下部分结果，可以再点一次。
+func ResettlePayableProviderDay(providerID, billDate int, now int64) (PayableResettleResult, error) {
+	result := PayableResettleResult{SettlementMethod: PayableSettlementChannel}
+	suppliers, err := PayableSuppliers([]int{providerID})
+	if err != nil {
+		return result, err
+	}
+	provider, ok := suppliers[providerID]
+	if !ok {
+		return result, ErrPayableProviderInvalid
+	}
+	result.ProviderName = provider.Username
+
+	var siteIDs []int
+	err = DB.Model(&PayableUsageSettlement{}).Where("bill_date = ? AND provider_id = ?", billDate, providerID).Pluck("site_id", &siteIDs).Error
+	if err != nil {
+		return result, err
+	}
+	wholeSites, err := payableWholeSites(DB, nil)
+	if err != nil {
+		return result, err
+	}
+	for _, site := range wholeSites {
+		if site.Provider.Id == providerID {
+			siteIDs = append(siteIDs, site.SiteID)
+		}
+	}
+	slices.Sort(siteIDs)
+	siteIDs = slices.Compact(siteIDs)
+	var billIDs []int
+	if len(siteIDs) > 0 {
+		err = DB.Model(&ReceivableBill{}).Where("site_id IN ? AND bill_date = ?", siteIDs, billDate).Pluck("id", &billIDs).Error
+		if err != nil {
+			return result, err
+		}
+	}
+
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var bills []ReceivableBill
+		if len(billIDs) > 0 {
+			err := lockForUpdate(tx).Select("id", "site_id", "status", "quota", "quota_per_unit").
+				Where("id IN ?", billIDs).Order("id").Find(&bills).Error
+			if err != nil {
+				return err
+			}
+		}
+		methods, err := payableSettlementMethods(tx, []int{providerID})
+		if err != nil {
+			return err
+		}
+		if method, ok := methods[providerID]; ok {
+			result.SettlementMethod = method
+		}
+		var liveSiteIDs []int
+		if len(siteIDs) > 0 {
+			if err := tx.Model(&ThirdPartySite{}).Where("id IN ?", siteIDs).Pluck("id", &liveSiteIDs).Error; err != nil {
+				return err
+			}
+		}
+		result.DeletedSites = len(siteIDs) - len(liveSiteIDs)
+		// 此刻应按使用明细结算给它的整站站点：每日账单不是成功时计入“未同步成功”。payableWholeSites 的站点为空表示不筛选，空时不查。
+		eligible := map[int]bool{}
+		if len(liveSiteIDs) > 0 && result.SettlementMethod == PayableSettlementUsage {
+			current, err := payableWholeSites(tx, liveSiteIDs)
+			if err != nil {
+				return err
+			}
+			for _, site := range current {
+				eligible[site.SiteID] = site.Provider.Id == providerID && !site.Conflict
+			}
+		}
+
+		slices.SortFunc(bills, func(a, b ReceivableBill) int { return cmp.Compare(a.SiteId, b.SiteId) })
+		for _, bill := range bills {
+			if !slices.Contains(liveSiteIDs, bill.SiteId) {
+				continue // 站点已删除：记录不动，已计入 DeletedSites
+			}
+			if bill.Status != ReceivableBillStatusSuccess {
+				if eligible[bill.SiteId] {
+					result.UnsyncedSites++
+				}
+				continue
+			}
+			settledTo, err := settlePayableUsageDay(tx, bill.SiteId, billDate, bill.Quota, bill.QuotaPerUnit, now)
+			if err != nil {
+				return err
+			}
+			// 结算给别人只会发生在原来有它记录、而“全部渠道”规则已改给别人的站点：它此刻的整站站点只会结算给它自己。
+			if settledTo == providerID {
+				result.UsageSites++
+			} else if settledTo != 0 {
+				result.MovedSites++
+			}
+		}
+		return nil
+	})
+	return result, err
 }

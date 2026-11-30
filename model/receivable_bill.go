@@ -176,7 +176,8 @@ func FinishReceivableRow[T ReceivableRow](id int, lease int64, updates map[strin
 			return err
 		}
 		finished = true
-		return settlePayableUsageDay(tx, bill.SiteId, bill.BillDate, bill.Quota, bill.QuotaPerUnit, now)
+		_, err := settlePayableUsageDay(tx, bill.SiteId, bill.BillDate, bill.Quota, bill.QuotaPerUnit, now)
+		return err
 	})
 	if err != nil {
 		return false, err
@@ -197,7 +198,8 @@ func InsertReceivableRow[T ReceivableRow](row *T) error {
 		if result.Error != nil || result.RowsAffected != 1 {
 			return result.Error
 		}
-		return settlePayableUsageDay(tx, bill.SiteId, bill.BillDate, bill.Quota, bill.QuotaPerUnit, common.GetTimestamp())
+		_, err := settlePayableUsageDay(tx, bill.SiteId, bill.BillDate, bill.Quota, bill.QuotaPerUnit, common.GetTimestamp())
+		return err
 	})
 }
 

@@ -103,6 +103,16 @@ describe('SettlementMethodDialog', () => {
     )
   })
 
+  it('points to re-settling in Provider Bills for earlier dates', async () => {
+    await renderDialog()
+
+    expect(
+      screen.getByText(
+        'Only daily bills that sync successfully from now on are affected; bills already generated stay unchanged. To recalculate an earlier date, use Re-settle in Provider Bills.'
+      )
+    ).toBeInTheDocument()
+  })
+
   it('keeps Save disabled until another method is chosen', async () => {
     const { user } = await renderDialog()
     const save = screen.getByRole('button', { name: 'Save' })

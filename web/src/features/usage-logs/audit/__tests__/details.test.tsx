@@ -1114,6 +1114,106 @@ it('renders a failed settlement method change with its reason', async () => {
   )
 })
 
+const resettleParams = {
+  provider_id: 7,
+  bill_date: 20261123,
+  provider_name: 'bob',
+  settlement_method: 'usage',
+  usage_sites: 2,
+  unsynced_sites: 1,
+  deleted_sites: 0,
+  moved_sites: 1,
+}
+
+it('renders a provider bill re-settlement with its method and site counts', async () => {
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: {} })
+  const action = 'payable_bill.resettle_provider'
+  const detail = buildAuditDetails(
+    {
+      ...entry,
+      action,
+      method: 'POST',
+      route: '/api/payable_bill/providers/resettle',
+      success: true,
+      other: { op: { action, params: resettleParams } },
+    },
+    i18n.t
+  )
+  expect(detail.summary).toBe('Re-settled the bill of provider #7')
+  expect(detail.fields).toEqual(
+    expect.arrayContaining([
+      { label: 'Provider ID', value: 7 },
+      { label: 'Bill Date', value: 20261123 },
+      { label: 'Provider Name', value: 'bob' },
+      { label: 'Settlement Method', value: 'Usage details settlement' },
+      { label: 'Sites Settled by Usage Details', value: 2 },
+      { label: 'Sites with Unsynced Daily Bills', value: 1 },
+      { label: 'Deleted Sites Kept as Before', value: 0 },
+      { label: 'Sites Moved to Other Providers', value: 1 },
+    ])
+  )
+})
+
+it('renders a provider bill re-settlement in Chinese', async () => {
+  const i18n = createInstance()
+  await i18n.init({ lng: 'zh', resources: { zh } })
+  const action = 'payable_bill.resettle_provider'
+  const detail = buildAuditDetails(
+    {
+      ...entry,
+      action,
+      success: true,
+      other: { op: { action, params: resettleParams } },
+    },
+    i18n.t
+  )
+  expect(detail.summary).toBe('重新结算了提供商 #7 的账单')
+  expect(detail.fields).toEqual(
+    expect.arrayContaining([
+      { label: '结算方式', value: '使用明细结算' },
+      { label: '按使用明细结算的站点数', value: 2 },
+      { label: '每日账单未同步成功的站点数', value: 1 },
+      { label: '保持原结算的已删除站点数', value: 0 },
+      { label: '转给其他提供商的站点数', value: 1 },
+    ])
+  )
+})
+
+it('renders a refused provider bill re-settlement with its reason', async () => {
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: {} })
+  const action = 'payable_bill.resettle_provider'
+  const detail = buildAuditDetails(
+    {
+      ...entry,
+      action,
+      success: false,
+      other: {
+        audit_info: { success: false },
+        op: {
+          action,
+          params: {
+            provider_id: 3,
+            bill_date: 20261123,
+            failure_reason: 'invalid_provider',
+          },
+        },
+      },
+    },
+    i18n.t
+  )
+  expect(detail.summary).toBe('Failed to re-settle the provider bill')
+  expect(detail.fields).toEqual(
+    expect.arrayContaining([
+      {
+        label: 'Failure reason',
+        value: 'The selected user is not a channel supplier',
+      },
+    ])
+  )
+})
+
 it('keeps the status of other audit actions untranslated', async () => {
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {} })

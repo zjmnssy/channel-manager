@@ -29,10 +29,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { formatBillDate } from '@/features/receivable-bills/lib/bill-date'
-import { useIsChannelSupplier } from '@/hooks/use-admin'
+import { useIsChannelSupplier, useIsSuperAdmin } from '@/hooks/use-admin'
 
 import { SETTLEMENT_METHOD_LABEL_KEYS } from '../constants'
 import type { PayableProviderBill } from '../types'
+import { ResettleProviderBillButton } from './resettle-provider-bill-button'
 
 const EMPTY = '—'
 
@@ -40,6 +41,9 @@ export function useProviderBillsColumns(): ColumnDef<PayableProviderBill>[] {
   const { t } = useTranslation()
   // A channel supplier's bills are not split by settlement method.
   const supplier = useIsChannelSupplier()
+  // Only the super administrator re-settles bills; platform finance and
+  // channel suppliers only read them.
+  const superAdmin = useIsSuperAdmin()
 
   return useMemo<ColumnDef<PayableProviderBill>[]>(
     () => [
@@ -156,7 +160,18 @@ export function useProviderBillsColumns(): ColumnDef<PayableProviderBill>[] {
           )
         },
       },
+      ...(superAdmin
+        ? [
+            {
+              id: 'actions',
+              header: t('Actions'),
+              cell: ({ row }) => (
+                <ResettleProviderBillButton bill={row.original} />
+              ),
+            } satisfies ColumnDef<PayableProviderBill>,
+          ]
+        : []),
     ],
-    [t, supplier]
+    [t, supplier, superAdmin]
   )
 }

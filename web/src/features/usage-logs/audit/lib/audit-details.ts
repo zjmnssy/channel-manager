@@ -235,6 +235,14 @@ export function auditFieldLabel(key: string, t: TFunction): string {
       return t('Settlement Method')
     case 'previous_settlement_method':
       return t('Previous Settlement Method')
+    case 'usage_sites':
+      return t('Sites Settled by Usage Details')
+    case 'unsynced_sites':
+      return t('Sites with Unsynced Daily Bills')
+    case 'deleted_sites':
+      return t('Deleted Sites Kept as Before')
+    case 'moved_sites':
+      return t('Sites Moved to Other Providers')
     case 'rule_id':
       return t('Rule ID')
     case 'rule_type':
@@ -699,7 +707,10 @@ export function buildAuditDetails(
     if (params.previous_discount === null) {
       params.previous_discount = t('Not set')
     }
-    if (action === 'payable_bill.set_settlement_method') {
+    if (
+      action === 'payable_bill.set_settlement_method' ||
+      action === 'payable_bill.resettle_provider'
+    ) {
       // A rejected request may carry a method that does not exist; it is
       // shown as recorded.
       for (const key of ['settlement_method', 'previous_settlement_method']) {

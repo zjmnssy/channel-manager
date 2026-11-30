@@ -31,6 +31,7 @@ const values: ThirdPartySiteFormValues = {
   name: 'Alpha',
   type: 'newapi',
   base_url: 'https://alpha.example.com',
+  remote_user_role: 'admin',
   remote_user_id: '7',
   api_key: 'remote-access-token',
   receivable_discount: '1',

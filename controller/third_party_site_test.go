@@ -409,6 +409,77 @@ func TestThirdPartySiteBillStartDate(t *testing.T) {
 	assert.Equal(t, day(-2, 0), storedStart(site.Data.Id))
 }
 
+func TestThirdPartySiteRemoteUserRole(t *testing.T) {
+	db := setupThirdPartySiteTest(t)
+	storedRole := func(id int) string {
+		var site model.ThirdPartySite
+		require.NoError(t, db.First(&site, id).Error)
+		return site.RemoteUserRole
+	}
+	create := func(overrides map[string]any) thirdPartySiteResult[model.ThirdPartySite] {
+		_, r := thirdPartySiteCall[model.ThirdPartySite](t, http.MethodPost, "/api/third_party_site/",
+			thirdPartySiteBody(t, overrides), nil, CreateThirdPartySite)
+		return r
+	}
+
+	// 不传角色：新建为管理员
+	admin := create(map[string]any{"name": "Admin"})
+	require.True(t, admin.Success, admin.Message)
+	assert.Equal(t, model.ThirdPartySiteRoleAdmin, admin.Data.RemoteUserRole)
+	assert.Equal(t, model.ThirdPartySiteRoleAdmin, storedRole(admin.Data.Id))
+	assert.False(t, admin.Data.IsCommonUser())
+
+	// 传 common
+	common1 := create(map[string]any{"name": "Common", "remote_user_role": "common"})
+	require.True(t, common1.Success, common1.Message)
+	assert.Equal(t, model.ThirdPartySiteRoleCommon, common1.Data.RemoteUserRole)
+	assert.Equal(t, model.ThirdPartySiteRoleCommon, storedRole(common1.Data.Id))
+	assert.True(t, common1.Data.IsCommonUser())
+
+	// 非法值：字段错误，不建站点
+	for _, role := range []string{"root", "Admin", " common"} {
+		r := create(map[string]any{"name": "Bad", "remote_user_role": role})
+		assert.False(t, r.Success, role)
+		assert.Equal(t, "Unsupported user role", r.MessageKey, role)
+		assert.Equal(t, "remote_user_role", r.Field, role)
+	}
+	var count int64
+	require.NoError(t, db.Model(&model.ThirdPartySite{}).Where("name = ?", "Bad").Count(&count).Error)
+	assert.Zero(t, count)
+
+	// 编辑：不带角色保持不变，传 admin 改为 admin，非法值被拒绝
+	id := common1.Data.Id
+	update := func(overrides map[string]any) thirdPartySiteResult[model.ThirdPartySite] {
+		body := map[string]any{"name": "Common", "api_key": nil}
+		for k, v := range overrides {
+			body[k] = v
+		}
+		_, r := thirdPartySiteCall[model.ThirdPartySite](t, http.MethodPut, fmt.Sprintf("/api/third_party_site/%d", id),
+			thirdPartySiteBody(t, body), gin.Params{{Key: "id", Value: strconv.Itoa(id)}}, UpdateThirdPartySite)
+		return r
+	}
+	kept := update(nil)
+	require.True(t, kept.Success, kept.Message)
+	assert.Equal(t, model.ThirdPartySiteRoleCommon, kept.Data.RemoteUserRole)
+	assert.Equal(t, model.ThirdPartySiteRoleCommon, storedRole(id))
+	bad := update(map[string]any{"remote_user_role": "root"})
+	assert.False(t, bad.Success)
+	assert.Equal(t, "remote_user_role", bad.Field)
+	assert.Equal(t, model.ThirdPartySiteRoleCommon, storedRole(id))
+	changed := update(map[string]any{"remote_user_role": "admin"})
+	require.True(t, changed.Success, changed.Message)
+	assert.Equal(t, model.ThirdPartySiteRoleAdmin, storedRole(id))
+
+	// 列表每项都带 remote_user_role
+	raw, page := thirdPartySiteCall[thirdPartySitePage](t, http.MethodGet, "/api/third_party_site/?p=1&page_size=10", "", nil, GetThirdPartySites)
+	require.True(t, page.Success, page.Message)
+	require.Len(t, page.Data.Items, 2)
+	assert.Equal(t, 2, strings.Count(raw, `"remote_user_role":"`))
+	for _, item := range page.Data.Items {
+		assert.Equal(t, model.ThirdPartySiteRoleAdmin, item.RemoteUserRole)
+	}
+}
+
 func TestThirdPartySiteDelete(t *testing.T) {
 	db := setupThirdPartySiteTest(t)
 	_, created := thirdPartySiteCall[model.ThirdPartySite](t, http.MethodPost, "/api/third_party_site/",

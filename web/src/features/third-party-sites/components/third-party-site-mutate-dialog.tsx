@@ -59,6 +59,7 @@ import { createThirdPartySite, updateThirdPartySite } from '../api'
 import {
   SUCCESS_MESSAGES,
   THIRD_PARTY_SITES_QUERY_KEY,
+  THIRD_PARTY_SITE_ROLE_OPTIONS,
   THIRD_PARTY_SITE_TYPE_OPTIONS,
 } from '../constants'
 import {
@@ -119,6 +120,11 @@ export function ThirdPartySiteMutateDialog(
   const today = beijingToday()
 
   const typeItems = THIRD_PARTY_SITE_TYPE_OPTIONS.map((option) => ({
+    value: option.value,
+    label: t(option.labelKey),
+  }))
+
+  const roleItems = THIRD_PARTY_SITE_ROLE_OPTIONS.map((option) => ({
     value: option.value,
     label: t(option.labelKey),
   }))
@@ -247,6 +253,39 @@ export function ThirdPartySiteMutateDialog(
           />
           <FormField
             control={form.control}
+            name='remote_user_role'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('User Role')}</FormLabel>
+                <Select
+                  value={field.value}
+                  onValueChange={field.onChange}
+                  items={roleItems}
+                >
+                  <FormControl>
+                    <SelectTrigger className='w-full'>
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent>
+                    {roleItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <FormDescription>
+                  {t(
+                    'Receivable bills of a common user site count only the usage of this account. Channel usage is not pulled and channels are not pushed'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
             name='remote_user_id'
             render={({ field }) => (
               <FormItem>
@@ -255,7 +294,7 @@ export function ThirdPartySiteMutateDialog(
                   <Input {...field} inputMode='numeric' autoComplete='off' />
                 </FormControl>
                 <FormDescription>
-                  {t('User ID of the administrator account on the remote site')}
+                  {t('User ID of the account on the remote site')}
                 </FormDescription>
                 <FormMessage />
               </FormItem>
@@ -282,9 +321,7 @@ export function ThirdPartySiteMutateDialog(
                   />
                 </FormControl>
                 <FormDescription>
-                  {t(
-                    'Access token of the remote administrator account, not an sk- API key'
-                  )}
+                  {t('Access token of the remote account, not an sk- API key')}
                 </FormDescription>
                 <FormMessage />
               </FormItem>

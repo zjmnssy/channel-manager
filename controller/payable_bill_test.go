@@ -939,6 +939,138 @@ func TestPayableBillPullFollowsCurrentSiteAddress(t *testing.T) {
 	assert.Equal(t, map[int]string{1: "first_sync nil"}, payableDeltas(t, db, 20261123))
 }
 
+// 普通用户站点没有读渠道列表的权限：建任务时不带它；建任务之后才改角色、最新任务里已有它的未完成进度时，
+// 扫描直接记失败，不请求站点。
+func TestPayableBillSkipsCommonUserSites(t *testing.T) {
+	db := setupPayableBillTest(t)
+	adminFake := newFakeChannelSite(t, fakeChannel{ID: 1, UsedQuota: 100})
+	commonFake := newFakeChannelSite(t, fakeChannel{ID: 1, UsedQuota: 100})
+	admin := receivableSeedSite(t, db, "pb-role-admin", adminFake.server.URL, 1)
+	commonSite := receivableSeedSite(t, db, "pb-role-common", commonFake.server.URL, 1)
+	require.NoError(t, db.Model(commonSite).Update("remote_user_role", model.ThirdPartySiteRoleCommon).Error)
+
+	// 建任务：只带管理员站点，普通用户站点不收到请求
+	assert.Equal(t, []int{1}, payableScan(adminFake, 1795363800))
+	assert.Empty(t, commonFake.requested())
+	assert.Equal(t, 1, payableTaskOf(t, db, 20261122).SiteTotal)
+	var pulls []model.PayablePullSite
+	require.NoError(t, db.Where("bill_date = ?", 20261122).Find(&pulls).Error)
+	require.Len(t, pulls, 1)
+	assert.Equal(t, admin.Id, pulls[0].SiteId)
+
+	// 兜底：最新任务里已有它的 pending 进度 → 扫描直接记失败，不请求站点
+	next := payableSeedTask(t, db, 20261123, model.PayableTaskRunning)
+	payableSeedPull(t, db, next, commonSite.Id, model.PayablePullPending)
+	assert.Empty(t, payableScan(commonFake, 1795450200))
+	pull := payablePullOf(t, db, 20261123, commonSite.Id)
+	assert.Equal(t, model.PayablePullFailed, pull.Status)
+	assert.Zero(t, pull.Attempts)
+	assert.Zero(t, pull.LeaseUntil)
+	assert.NotZero(t, pull.FinishedTime)
+	assert.Equal(t, model.MsgPayablePullSiteNotAdmin, receivableLastError(t, pull.LastError).Key)
+	assert.Equal(t, model.PayableTaskPartialFailed, payableTaskOf(t, db, 20261123).Status)
+}
+
+// 站点角色改成普通用户时，最新任务里未完成的进度立即失败；改回管理员后按原有规则重开或在下一个任务里补上。
+func TestPayableBillSiteRoleChange(t *testing.T) {
+	db := setupPayableBillTest(t)
+	fake := newFakeChannelSite(t, fakeChannel{ID: 1, UsedQuota: 100})
+	site := receivableSeedSite(t, db, "pb-role-change", fake.server.URL, 1)
+	const day1, day = int64(1795363800), int64(86400) // 北京 2026-11-23 00:10 拉账单日期 20261122，之后每天 00:10
+	edit := func(role string) {
+		_, err := model.UpdateThirdPartySite(site.Id, model.ThirdPartySiteInput{Name: site.Name, Type: model.ThirdPartySiteTypeNewAPI,
+			BaseURL: site.BaseURL, RemoteUserID: site.RemoteUserID, RemoteUserRole: role, ReceivableDiscount: site.ReceivableDiscount})
+		require.NoError(t, err)
+	}
+
+	// 11-22：首次同步，累计 100，作基线
+	assert.Equal(t, []int{1}, payableScan(fake, day1))
+	require.Equal(t, model.PayablePullSuccess, payablePullOf(t, db, 20261122, site.Id).Status)
+
+	// 11-23 任务第 1 页 502 → retrying；改成普通用户 → 立即失败
+	fake.update(func() {
+		fake.intercept = func(int) (int, string) { return http.StatusBadGateway, "" }
+	})
+	assert.Equal(t, []int{1}, payableScan(fake, day1+day))
+	require.Equal(t, model.PayablePullRetrying, payablePullOf(t, db, 20261123, site.Id).Status)
+	edit(model.ThirdPartySiteRoleCommon)
+	pull := payablePullOf(t, db, 20261123, site.Id)
+	assert.Equal(t, model.PayablePullFailed, pull.Status)
+	assert.Equal(t, model.MsgPayablePullSiteNotAdmin, receivableLastError(t, pull.LastError).Key)
+	assert.Zero(t, pull.LeaseUntil)
+	assert.Zero(t, pull.NextRetryAt)
+	assert.NotZero(t, pull.FinishedTime)
+	assert.Equal(t, model.PayablePullSuccess, payablePullOf(t, db, 20261122, site.Id).Status) // 成功的不动
+	assert.Equal(t, model.PayableTaskPartialFailed, payableTaskOf(t, db, 20261123).Status)
+
+	// 同一天改回管理员 → 这行改为 retrying；11-24 01:10 扫描重拉成功，累计 150
+	edit(model.ThirdPartySiteRoleAdmin)
+	assert.Equal(t, model.PayablePullRetrying, payablePullOf(t, db, 20261123, site.Id).Status)
+	fake.update(func() {
+		fake.intercept = nil
+		fake.channels = []fakeChannel{{ID: 1, UsedQuota: 150}}
+	})
+	assert.Equal(t, []int{1}, payableScan(fake, 1795453800))
+	assert.Equal(t, model.PayablePullSuccess, payablePullOf(t, db, 20261123, site.Id).Status)
+	assert.Equal(t, map[int]string{1: model.PayableDeltaNormal + " 50"}, payableDeltas(t, db, 20261123))
+
+	// 再改成普通用户：11-23 已成功，不动；11-25 00:10 建的 11-24 任务不带它，站点不收到请求
+	edit(model.ThirdPartySiteRoleCommon)
+	assert.Equal(t, model.PayablePullSuccess, payablePullOf(t, db, 20261123, site.Id).Status)
+	assert.Empty(t, payableScan(fake, day1+2*day))
+	assert.Equal(t, 0, payableTaskOf(t, db, 20261124).SiteTotal)
+
+	// 改回管理员：最新任务（11-24）里没有它，当天不补；11-26 00:10 建 11-25 任务带上它，累计 400，
+	// 增量从 11-23 的基线算起，普通用户期间的消费并进这一天
+	edit(model.ThirdPartySiteRoleAdmin)
+	fake.update(func() { fake.channels = []fakeChannel{{ID: 1, UsedQuota: 400}} })
+	assert.Empty(t, payableScan(fake, day1+2*day+3600))
+	assert.Equal(t, []int{1}, payableScan(fake, day1+3*day))
+	assert.Equal(t, map[int]string{1: model.PayableDeltaNormal + " 250"}, payableDeltas(t, db, 20261125))
+
+	// 已失败的进度：11-27 00:10 建 11-26 任务，站点第 1 页回 401（不可重试）→ failed；
+	// 再改成普通用户：状态仍是 failed，last_error 仍是原来的站点错误，不改写成“非管理员”
+	fake.update(func() {
+		fake.intercept = func(int) (int, string) { return http.StatusUnauthorized, `{"success":false,"message":"token expired"}` }
+	})
+	assert.Equal(t, []int{1}, payableScan(fake, day1+4*day))
+	failed := payablePullOf(t, db, 20261126, site.Id)
+	require.Equal(t, model.PayablePullFailed, failed.Status)
+	edit(model.ThirdPartySiteRoleCommon)
+	after := payablePullOf(t, db, 20261126, site.Id)
+	assert.Equal(t, model.PayablePullFailed, after.Status)
+	assert.Equal(t, failed.LastError, after.LastError)
+	assert.NotEqual(t, model.MsgPayablePullSiteNotAdmin, receivableLastError(t, after.LastError).Key)
+	assert.Equal(t, failed.FinishedTime, after.FinishedTime)
+}
+
+// 拉取进行中站点被改成普通用户：编辑清掉租约并让进度失败，这次请求的结果不写回。
+func TestPayableBillRoleChangeDuringPull(t *testing.T) {
+	db := setupPayableBillTest(t)
+	fake := newFakeChannelSite(t, fakeChannel{ID: 1, UsedQuota: 100})
+	site := receivableSeedSite(t, db, "pb-role-during", fake.server.URL, 1)
+	var editErr error
+	edited := false
+	fake.update(func() {
+		fake.intercept = func(int) (int, string) {
+			if !edited {
+				edited = true
+				_, editErr = model.UpdateThirdPartySite(site.Id, model.ThirdPartySiteInput{Name: site.Name, Type: model.ThirdPartySiteTypeNewAPI,
+					BaseURL: site.BaseURL, RemoteUserID: site.RemoteUserID, RemoteUserRole: model.ThirdPartySiteRoleCommon,
+					ReceivableDiscount: site.ReceivableDiscount})
+			}
+			return 0, ""
+		}
+	})
+
+	assert.Equal(t, []int{1}, payableScan(fake, 1795363800))
+	require.NoError(t, editErr)
+	pull := payablePullOf(t, db, 20261122, site.Id)
+	assert.Equal(t, model.PayablePullFailed, pull.Status)
+	assert.Equal(t, model.MsgPayablePullSiteNotAdmin, receivableLastError(t, pull.LastError).Key)
+	assert.Zero(t, payableUsageCount(t, db, pull.Id)) // 编辑已把进度改成失败（保存只写未完成的进度），这次请求的结果没写回
+}
+
 // 扫描写库的时刻是传入的 now 加上扫描开始以来经过的时间：一次扫描可能持续数分钟，
 // 租约从认领的时刻起算，重试时间从请求实际结束的时刻起算，完成时间是实际结束的时刻。
 func TestPayableBillScanTimesIncludeElapsedTime(t *testing.T) {

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -58,6 +59,8 @@ func RunPayableBillScan(ctx context.Context, now time.Time) {
 	if !now.Before(today.Add(payableBillPullTime)) {
 		sites, err := model.ListReceivableSyncSites()
 		if err == nil {
+			// 普通用户账号没有读渠道列表的权限，任务里不带这些站点。
+			sites = slices.DeleteFunc(sites, (*model.ThirdPartySite).IsCommonUser)
 			_, err = model.CreatePayablePullTask(model.ReceivableBillDate(today.AddDate(0, 0, -1)), sites, clock.now())
 		}
 		if err != nil {
@@ -115,6 +118,16 @@ func pullPayableSite(ctx context.Context, clock payableScanClock, pullID int) er
 			return nil // 站点刚被删除，下一次扫描把进度改为失败
 		}
 		if err != nil {
+			return err
+		}
+		if site.IsCommonUser() {
+			// 建任务之后才改成普通用户、站点编辑又没赶上改这一行：不请求站点，用持有的租约直接记失败（同时释放租约）。
+			now := clock.now()
+			updates, err := model.PayablePullNotAdminUpdates(now)
+			if err != nil {
+				return err
+			}
+			_, err = model.SavePayablePullAttempt(pullID, lease, nil, updates, now)
 			return err
 		}
 		if site.BaseURL != pull.SiteBaseURL {

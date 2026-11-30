@@ -55,8 +55,9 @@ type User = ReturnType<typeof userEvent.setup>
 
 const options: ChannelPushOptions = {
   sites: [
-    { id: 1, name: 'Alpha' },
-    { id: 2, name: 'Beta' },
+    { id: 1, name: 'Alpha', remote_user_role: 'admin' },
+    { id: 2, name: 'Beta', remote_user_role: 'admin' },
+    { id: 3, name: 'Gamma', remote_user_role: 'common' },
   ],
   suppliers: [
     { id: 5, username: 'alice', display_name: 'Alice' },
@@ -67,6 +68,7 @@ const options: ChannelPushOptions = {
 const siteGroups: Record<number, string[]> = {
   1: ['default', 'svip'],
   2: ['default', 'vip'],
+  3: ['default'],
 }
 
 const savedTask: ChannelPushTask = {
@@ -74,6 +76,7 @@ const savedTask: ChannelPushTask = {
   site_id: 1,
   site_name: 'Alpha',
   site_deleted: false,
+  site_remote_user_role: 'admin',
   suppliers: [{ id: 5, username: 'alice' }],
   task_type: 'periodic',
   interval_minutes: 60,
@@ -245,6 +248,61 @@ describe('TaskMutateDialog', () => {
     expect(
       screen.getByRole('combobox', { name: 'Target group' })
     ).toHaveTextContent('vip')
+  })
+
+  it('lists only sites with an administrator account', async () => {
+    const user = userEvent.setup()
+    render(wrap())
+
+    await user.click(
+      await screen.findByRole('combobox', { name: 'Third-party site' })
+    )
+
+    const names = within(await screen.findByRole('listbox'))
+      .getAllByRole('option')
+      .map((option) => option.textContent)
+    expect(names).toEqual(['Alpha', 'Beta'])
+  })
+
+  it('marks the saved common user site and reads groups only after switching to an administrator site', async () => {
+    vi.mocked(updateChannelPushTask).mockResolvedValue({
+      success: true,
+      data: savedTask,
+    })
+    const user = userEvent.setup()
+    render(
+      wrap({
+        ...savedTask,
+        site_id: 3,
+        site_name: 'Gamma',
+        site_remote_user_role: 'common',
+      })
+    )
+
+    expect(
+      await screen.findByRole('combobox', { name: 'Third-party site' })
+    ).toHaveTextContent('Gamma · Common user site')
+    await waitFor(() => expect(getChannelPushOptions).toHaveBeenCalled())
+    expect(getChannelPushSiteGroups).not.toHaveBeenCalled()
+
+    await chooseOption(user, 'Third-party site', 'Alpha')
+    await waitFor(() =>
+      expect(getChannelPushSiteGroups).toHaveBeenCalledWith(1)
+    )
+    await waitFor(() =>
+      expect(
+        screen.getByRole('combobox', { name: 'Target group' })
+      ).toBeEnabled()
+    )
+    await chooseOption(user, 'Target group', 'svip')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(updateChannelPushTask).toHaveBeenCalled())
+    expect(updateChannelPushTask).toHaveBeenCalledWith(
+      3,
+      expect.objectContaining({ site_id: 1, target_group: 'svip' })
+    )
+    expect(getChannelPushSiteGroups).not.toHaveBeenCalledWith(3)
   })
 
   it('clears the selected group when the site changes', async () => {

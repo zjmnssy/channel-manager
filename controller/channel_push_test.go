@@ -1078,7 +1078,7 @@ func TestChannelPushOptions(t *testing.T) {
 
 	raw, result := thirdPartySiteCall[model.ChannelPushOptions](t, http.MethodGet, "/api/push/channel/options", "", nil, GetChannelPushOptions)
 	require.True(t, result.Success, result.Message)
-	assert.Equal(t, []model.ChannelPushSiteOption{{Id: site.Id, Name: "alpha"}}, result.Data.Sites)
+	assert.Equal(t, []model.ChannelPushSiteOption{{Id: site.Id, Name: "alpha", RemoteUserRole: model.ThirdPartySiteRoleAdmin}}, result.Data.Sites)
 	assert.Equal(t, []model.ChannelPushSupplierOption{{Id: s1.Id, Username: "sup-a", DisplayName: ""}}, result.Data.Suppliers)
 	assert.NotContains(t, raw, "remote-access-token")
 }
@@ -1971,4 +1971,81 @@ func TestChannelPushSiteGroups(t *testing.T) {
 		assert.False(t, result.Success)
 		assert.Equal(t, "Site does not exist", result.MessageKey)
 	}
+}
+
+func TestChannelPushCommonUserSite(t *testing.T) {
+	db := setupChannelPushTest(t)
+	const notAdmin = "Channels can only be pushed to sites with an administrator account"
+	alpha := channelPushSeedSite(t, db, "alpha")
+	beta := channelPushSeedSite(t, db, "beta")
+	supplier := channelPushSeedSupplier(t, db, "sup-a")
+	task := channelPushNewTask(t, db, beta.Id, supplier.Id)
+	setRole := func(siteId int, role string) {
+		require.NoError(t, db.Model(&model.ThirdPartySite{}).Where("id = ?", siteId).Update("remote_user_role", role).Error)
+	}
+	setRole(beta.Id, model.ThirdPartySiteRoleCommon)
+
+	// Options keep both sites and carry the role.
+	_, options := thirdPartySiteCall[model.ChannelPushOptions](t, http.MethodGet, "/api/push/channel/options", "", nil, GetChannelPushOptions)
+	require.True(t, options.Success, options.Message)
+	assert.Equal(t, []model.ChannelPushSiteOption{{Id: alpha.Id, Name: "alpha", RemoteUserRole: "admin"},
+		{Id: beta.Id, Name: "beta", RemoteUserRole: "common"}}, options.Data.Sites)
+
+	// Create and edit on the common-user site are refused; disabling is allowed, enabling is not.
+	created := channelPushCreateTask(t, channelPushTaskBody(t, beta.Id, []int{supplier.Id}, nil))
+	assert.False(t, created.Success)
+	assert.Equal(t, notAdmin, created.MessageKey)
+	assert.Equal(t, "site_id", created.Field)
+	call := func(method, suffix, body string, handler gin.HandlerFunc) thirdPartySiteResult[model.ChannelPushTask] {
+		_, result := thirdPartySiteCall[model.ChannelPushTask](t, method, "/api/push/channel/tasks/"+strconv.Itoa(task.Id)+suffix, body, channelPushIdParam(task.Id), handler)
+		return result
+	}
+	edited := call(http.MethodPut, "", channelPushTaskBody(t, beta.Id, []int{supplier.Id}, map[string]any{"target_group": "svip"}), UpdateChannelPushTask)
+	assert.False(t, edited.Success)
+	assert.Equal(t, notAdmin, edited.MessageKey)
+	assert.Equal(t, "site_id", edited.Field)
+	disabled := call(http.MethodPut, "/enabled", `{"enabled":false}`, SetChannelPushTaskEnabled)
+	require.True(t, disabled.Success, disabled.Message)
+	enabled := call(http.MethodPut, "/enabled", `{"enabled":true}`, SetChannelPushTaskEnabled)
+	assert.False(t, enabled.Success)
+	assert.Equal(t, notAdmin, enabled.MessageKey)
+
+	// The scheduler skips the task while the site is a common user, and picks it up again once an admin.
+	now := common.GetTimestamp()
+	require.NoError(t, db.Model(&model.ChannelPushTask{}).Where("id = ?", task.Id).Updates(map[string]any{"enabled": true, "next_run_at": now}).Error)
+	due, err := model.ListDueChannelPushTasks(now, 10)
+	require.NoError(t, err)
+	assert.Empty(t, due)
+	setRole(beta.Id, model.ThirdPartySiteRoleAdmin)
+	due, err = model.ListDueChannelPushTasks(now, 10)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	assert.Equal(t, task.Id, due[0].Id)
+	setRole(beta.Id, model.ThirdPartySiteRoleCommon)
+
+	// A run claimed before the role changed stops without touching the site.
+	fake := newFakeNewAPISite(t)
+	run := channelPushRunOnce(t, db, task, fake)
+	assert.Equal(t, notAdmin, channelPushRunError(t, run).Key)
+	assert.Empty(t, fake.recorded(http.MethodGet, "/api/channel/"))
+	assert.Empty(t, fake.writeRequests())
+
+	// The groups endpoint refuses before any request.
+	_, groups := thirdPartySiteCall[[]string](t, http.MethodGet, "/api/push/channel/sites/"+strconv.Itoa(beta.Id)+"/groups", "", channelPushIdParam(beta.Id), GetChannelPushSiteGroups)
+	assert.False(t, groups.Success)
+	assert.Equal(t, notAdmin, groups.MessageKey)
+	assert.Empty(t, fake.recorded(http.MethodGet, "/api/group/"))
+
+	// The task list shows the site's role.
+	type taskPage struct {
+		Items []model.ChannelPushTaskView `json:"items"`
+	}
+	_, list := thirdPartySiteCall[taskPage](t, http.MethodGet, "/api/push/channel/tasks?p=1&page_size=10", "", nil, GetChannelPushTasks)
+	require.True(t, list.Success, list.Message)
+	require.Len(t, list.Data.Items, 1)
+	assert.Equal(t, "common", list.Data.Items[0].SiteRemoteUserRole)
+
+	// Moving the task to an admin site works.
+	moved := call(http.MethodPut, "", channelPushTaskBody(t, alpha.Id, []int{supplier.Id}, nil), UpdateChannelPushTask)
+	require.True(t, moved.Success, moved.Message)
 }

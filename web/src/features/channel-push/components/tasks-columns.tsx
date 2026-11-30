@@ -81,6 +81,14 @@ export function useTasksColumns(): ColumnDef<ChannelPushTask>[] {
               copyable={false}
             />
           )}
+          {row.original.site_remote_user_role === 'common' &&
+            !row.original.site_deleted && (
+              <StatusBadge
+                label={t('Common user site')}
+                variant='warning'
+                copyable={false}
+              />
+            )}
         </span>
       ),
     },

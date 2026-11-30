@@ -30,6 +30,7 @@ export interface ThirdPartySiteFormValues {
   name: string
   type: string
   base_url: string
+  remote_user_role: string
   remote_user_id: string
   api_key: string
   receivable_discount: string
@@ -41,6 +42,7 @@ export const THIRD_PARTY_SITE_FORM_DEFAULTS: ThirdPartySiteFormValues = {
   name: '',
   type: 'newapi',
   base_url: '',
+  remote_user_role: 'admin',
   remote_user_id: '',
   api_key: '',
   receivable_discount: '1',
@@ -131,6 +133,11 @@ export function getThirdPartySiteFormSchema(
         })
       }
     }),
+    remote_user_role: z
+      .string()
+      .refine((value) => value === 'admin' || value === 'common', {
+        message: t('Unsupported user role'),
+      }),
     remote_user_id: z
       .string()
       .refine((raw) => isValidRemoteUserId(raw.trim()), {
@@ -179,6 +186,7 @@ export function toThirdPartySiteFormValues(
     name: site.name,
     type: site.type,
     base_url: site.base_url,
+    remote_user_role: site.remote_user_role,
     remote_user_id: String(site.remote_user_id),
     api_key: '',
     receivable_discount: String(site.receivable_discount),
@@ -194,6 +202,8 @@ export function toThirdPartySitePayload(
     name: values.name.trim(),
     type: values.type.trim() as ThirdPartySitePayload['type'],
     base_url: values.base_url.trim(),
+    remote_user_role:
+      values.remote_user_role.trim() as ThirdPartySitePayload['remote_user_role'],
     remote_user_id: Number(values.remote_user_id.trim()),
     receivable_discount: parseDiscountText(values.receivable_discount.trim()),
     bill_start_date: values.bill_start_date,

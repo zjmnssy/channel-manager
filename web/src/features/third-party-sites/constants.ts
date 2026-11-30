@@ -22,6 +22,11 @@ export const THIRD_PARTY_SITE_TYPE_OPTIONS = [
   { value: 'newapi', labelKey: 'Native NewAPI' },
 ] as const
 
+export const THIRD_PARTY_SITE_ROLE_OPTIONS = [
+  { value: 'admin', labelKey: 'Admin' },
+  { value: 'common', labelKey: 'Common User' },
+] as const
+
 export const SUCCESS_MESSAGES = {
   SITE_CREATED: 'Site created successfully',
   SITE_UPDATED: 'Site updated successfully',

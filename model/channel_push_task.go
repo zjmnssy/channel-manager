@@ -17,6 +17,9 @@ const (
 
 var ErrChannelPushTaskNotFound = errors.New("Task does not exist")
 
+// ErrChannelPushSiteNotAdmin: a common-user account cannot manage the site's channels.
+var ErrChannelPushSiteNotAdmin = errors.New("Channels can only be pushed to sites with an administrator account")
+
 type ChannelPushTask struct {
 	Id              int    `json:"id"`
 	SiteId          int    `json:"site_id" gorm:"not null;index"`
@@ -52,9 +55,10 @@ type ChannelPushSupplierRef struct {
 
 type ChannelPushTaskView struct {
 	ChannelPushTask
-	SiteName    string                   `json:"site_name"`
-	SiteDeleted bool                     `json:"site_deleted"`
-	Suppliers   []ChannelPushSupplierRef `json:"suppliers"` // 按 ID 升序，用户名取当前值（含已删除用户）
+	SiteName           string                   `json:"site_name"`
+	SiteDeleted        bool                     `json:"site_deleted"`
+	SiteRemoteUserRole string                   `json:"site_remote_user_role"`
+	Suppliers          []ChannelPushSupplierRef `json:"suppliers"` // 按 ID 升序，用户名取当前值（含已删除用户）
 }
 
 // ChannelPushFieldError reports the request field that failed validation.
@@ -73,8 +77,9 @@ type ChannelPushOptions struct {
 }
 
 type ChannelPushSiteOption struct {
-	Id   int    `json:"id"`
-	Name string `json:"name"`
+	Id             int    `json:"id"`
+	Name           string `json:"name"`
+	RemoteUserRole string `json:"remote_user_role"`
 }
 
 type ChannelPushSupplierOption struct {
@@ -155,12 +160,15 @@ func saveChannelPushTask(id int, input ChannelPushTaskInput) (*ChannelPushTask, 
 				return err
 			}
 		}
-		var siteCount int64
-		if err := tx.Model(&ThirdPartySite{}).Where("id = ?", input.SiteId).Count(&siteCount).Error; err != nil {
+		var sites []ThirdPartySite
+		if err := tx.Select("id", "remote_user_role").Where("id = ?", input.SiteId).Limit(1).Find(&sites).Error; err != nil {
 			return err
 		}
-		if siteCount == 0 {
+		if len(sites) == 0 {
 			return &ChannelPushFieldError{Field: "site_id", Message: "Site does not exist"}
+		}
+		if sites[0].IsCommonUser() {
+			return &ChannelPushFieldError{Field: "site_id", Message: ErrChannelPushSiteNotAdmin.Error()}
 		}
 		var liveSupplierIds []int
 		if err := tx.Model(&User{}).Where("id IN ? AND role = ?", supplierIds, common.RoleChannelSupplierUser).Pluck("id", &liveSupplierIds).Error; err != nil {
@@ -251,12 +259,15 @@ func SetChannelPushTaskEnabled(id int, enabled bool) (*ChannelPushTask, error) {
 		task.Enabled = enabled
 		task.NextRunAt = 0
 		if enabled {
-			var siteCount int64
-			if err := tx.Model(&ThirdPartySite{}).Where("id = ?", task.SiteId).Count(&siteCount).Error; err != nil {
+			var sites []ThirdPartySite
+			if err := tx.Select("id", "remote_user_role").Where("id = ?", task.SiteId).Limit(1).Find(&sites).Error; err != nil {
 				return err
 			}
-			if siteCount == 0 {
+			if len(sites) == 0 {
 				return ErrThirdPartySiteNotFound
+			}
+			if sites[0].IsCommonUser() {
+				return ErrChannelPushSiteNotAdmin
 			}
 			task.NextRunAt = now
 		}
@@ -308,7 +319,7 @@ func ListChannelPushTasks(startIdx, num int) ([]ChannelPushTaskView, int64, erro
 	}
 	// The ApiKey column is not read here.
 	var sites []ThirdPartySite
-	if err := DB.Unscoped().Select("id", "name", "deleted_at").Where("id IN ?", siteIds).Find(&sites).Error; err != nil {
+	if err := DB.Unscoped().Select("id", "name", "remote_user_role", "deleted_at").Where("id IN ?", siteIds).Find(&sites).Error; err != nil {
 		return nil, 0, err
 	}
 	siteByID := make(map[int]ThirdPartySite, len(sites))
@@ -326,10 +337,11 @@ func ListChannelPushTasks(startIdx, num int) ([]ChannelPushTaskView, int64, erro
 			suppliers = []ChannelPushSupplierRef{}
 		}
 		views = append(views, ChannelPushTaskView{
-			ChannelPushTask: task,
-			SiteName:        site.Name,
-			SiteDeleted:     site.DeletedAt.Valid,
-			Suppliers:       suppliers,
+			ChannelPushTask:    task,
+			SiteName:           site.Name,
+			SiteDeleted:        site.DeletedAt.Valid,
+			SiteRemoteUserRole: site.RemoteUserRole,
+			Suppliers:          suppliers,
 		})
 	}
 	return views, total, nil
@@ -337,7 +349,7 @@ func ListChannelPushTasks(startIdx, num int) ([]ChannelPushTaskView, int64, erro
 
 func GetChannelPushOptions() (*ChannelPushOptions, error) {
 	options := &ChannelPushOptions{Sites: []ChannelPushSiteOption{}, Suppliers: []ChannelPushSupplierOption{}}
-	if err := DB.Model(&ThirdPartySite{}).Select("id", "name").Order("id asc").Find(&options.Sites).Error; err != nil {
+	if err := DB.Model(&ThirdPartySite{}).Select("id", "name", "remote_user_role").Order("id asc").Find(&options.Sites).Error; err != nil {
 		return nil, err
 	}
 	if err := DB.Model(&User{}).Select("id", "username", "display_name").Where("role = ?", common.RoleChannelSupplierUser).Order("id asc").Find(&options.Suppliers).Error; err != nil {

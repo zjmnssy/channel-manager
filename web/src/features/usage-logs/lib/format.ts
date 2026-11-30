@@ -554,6 +554,8 @@ const AUDIT_TEMPLATES: Record<string, string> = {
     'Cleared the manual provider of channel usage #{{usage_id}}',
   'payable_bill.set_settlement_method':
     'Set the settlement method of provider #{{provider_id}}',
+  'payable_bill.resettle_provider':
+    'Re-settled the bill of provider #{{provider_id}}',
   // Provider mapping rules
   'provider_mapping.create': 'Created provider mapping rule #{{rule_id}}',
   'provider_mapping.update': 'Updated provider mapping rule #{{rule_id}}',
@@ -663,6 +665,12 @@ export function renderAuditContent(
     other?.audit_info?.success === false
   ) {
     return t('Failed to set the settlement method')
+  }
+  if (
+    op.action === 'payable_bill.resettle_provider' &&
+    other?.audit_info?.success === false
+  ) {
+    return t('Failed to re-settle the provider bill')
   }
   if (
     op.action.startsWith('provider_mapping.') &&

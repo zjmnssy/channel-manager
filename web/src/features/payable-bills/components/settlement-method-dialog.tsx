@@ -154,7 +154,7 @@ export function SettlementMethodDialog(props: SettlementMethodDialogProps) {
         )}
         <p className='text-muted-foreground text-xs'>
           {t(
-            'Only daily bills that sync successfully from now on are affected; bills already generated stay unchanged. To recalculate earlier dates, resync them in Daily Bills.'
+            'Only daily bills that sync successfully from now on are affected; bills already generated stay unchanged. To recalculate an earlier date, use Re-settle in Provider Bills.'
           )}
         </p>
       </div>

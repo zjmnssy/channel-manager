@@ -28,6 +28,7 @@ var auditContentTemplates = map[string]string{
 	"payable_bill.set_provider":          "Set the provider of channel usage #${usage_id}",
 	"payable_bill.clear_provider":        "Cleared the manual provider of channel usage #${usage_id}",
 	"payable_bill.set_settlement_method": "Set the settlement method of provider #${provider_id}",
+	"payable_bill.resettle_provider":     "Re-settled the bill of provider #${provider_id}",
 	"provider_mapping.create":            "Created provider mapping rule #${rule_id}",
 	"provider_mapping.update":            "Updated provider mapping rule #${rule_id}",
 	"provider_mapping.delete":            "Deleted provider mapping rule #${rule_id}",

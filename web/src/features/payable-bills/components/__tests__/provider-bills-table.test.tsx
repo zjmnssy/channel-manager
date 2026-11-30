@@ -187,6 +187,12 @@ afterEach(() => {
 })
 
 describe('ProviderBillsTable', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+  })
+
   it('requests this Beijing month up to yesterday by default', async () => {
     await renderBills()
 
@@ -326,6 +332,7 @@ describe('ProviderBillsTable', () => {
       'Amount Before Discount ($)',
       'Discount (Payable)',
       'Payable Amount ($)',
+      'Actions',
     ])
     expect(
       within(screen.getByRole('row', { name: /207\.779237/ })).getByText(
@@ -337,6 +344,19 @@ describe('ProviderBillsTable', () => {
         'Channel details settlement'
       )
     ).toBeInTheDocument()
+  })
+
+  it('offers re-settling on every bill, both bills of a provider-day included', async () => {
+    await renderBills([usageBill, channelBill])
+    await screen.findByText('207.779237')
+
+    for (const amount of [/207\.779237/, /12\.345678/]) {
+      expect(
+        within(screen.getByRole('row', { name: amount })).getByRole('button', {
+          name: 'Re-settle',
+        })
+      ).toBeEnabled()
+    }
   })
 
   it('keeps exactly the two bills of a provider-day settled both ways when the list changes', async () => {
@@ -552,7 +572,7 @@ describe('ProviderBillsTable for a channel supplier', () => {
       .auth.setUser({ id: 5, username: 'alice', role: ROLE.CHANNEL_SUPPLIER })
   })
 
-  it('lists one bill a day without a settlement method column', async () => {
+  it('lists one bill a day without a settlement method or actions column', async () => {
     await renderBills(supplierBills, { page: supplierPage })
     await screen.findByText('220.124915')
 
@@ -566,6 +586,9 @@ describe('ProviderBillsTable for a channel supplier', () => {
       'Payable Amount ($)',
     ])
     expect(screen.getByText('2.000000')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Re-settle' })
+    ).not.toBeInTheDocument()
   })
 
   it('offers only the date filter and never loads the site and provider options', async () => {
@@ -579,5 +602,32 @@ describe('ProviderBillsTable for a channel supplier', () => {
       screen.queryByRole('button', { name: /^Provider/ })
     ).not.toBeInTheDocument()
     expect(billApi.getPayableBillOptions).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProviderBillsTable for platform finance', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'fin', role: ROLE.PLATFORM_FINANCE })
+  })
+
+  it('shows the settlement method but no actions column', async () => {
+    await renderBills([usageBill, channelBill])
+    await screen.findByText('207.779237')
+
+    expect(
+      screen.getAllByRole('columnheader').map((header) => header.textContent)
+    ).toEqual([
+      'Bill Date',
+      'Provider',
+      'Settlement Method',
+      'Amount Before Discount ($)',
+      'Discount (Payable)',
+      'Payable Amount ($)',
+    ])
+    expect(
+      screen.queryByRole('button', { name: 'Re-settle' })
+    ).not.toBeInTheDocument()
   })
 })

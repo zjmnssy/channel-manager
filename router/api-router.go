@@ -364,7 +364,7 @@ func SetApiRouter(router *gin.Engine) {
 			receivableBillReadRoute.GET("/sites", controller.GetReceivableBillSites)
 		}
 
-		// 拉取任务、设置提供商和结算方式只给超管。
+		// 拉取任务、设置提供商和结算方式、重新结算提供商账单只给超管。
 		payableBillRoute := apiRouter.Group("/payable_bill")
 		payableBillRoute.Use(middleware.RootAuth())
 		{
@@ -373,6 +373,7 @@ func SetApiRouter(router *gin.Engine) {
 			payableBillRoute.PUT("/usages/:id/provider", controller.SetPayableUsageProvider)
 			payableBillRoute.GET("/settlement_methods", controller.GetPayableSettlementMethods)
 			payableBillRoute.PUT("/settlement_methods/:provider_id", controller.SetPayableSettlementMethod)
+			payableBillRoute.POST("/providers/resettle", controller.ResettlePayableProviderBill)
 		}
 		// 渠道消费明细及其导出只给超管和渠道供应商，普通管理员不能访问；渠道供应商只能看到提供商是本人的行，看不到站点信息。
 		payableUsageReadRoute := apiRouter.Group("/payable_bill")

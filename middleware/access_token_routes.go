@@ -271,6 +271,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/payable_bill/usages/:id/provider":             accessTokenSessionRule,
 	"GET /api/payable_bill/settlement_methods":              accessTokenSessionRule,
 	"PUT /api/payable_bill/settlement_methods/:provider_id": accessTokenSessionRule,
+	"POST /api/payable_bill/providers/resettle":             accessTokenSessionRule,
 
 	// router/api-router.go: /api/provider_mapping_rule
 	"GET /api/provider_mapping_rule/":         accessTokenSessionRule,

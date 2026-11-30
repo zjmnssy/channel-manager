@@ -915,3 +915,241 @@ func TestPayableSettlementMethodAPI(t *testing.T) {
 		assert.Equal(t, "Invalid parameters", reply.MessageKey, query)
 	}
 }
+
+// 重新结算一个提供商一天的账单（重新结算设计 3.1–3.5）：对这一天有它记录的站点和它此刻的整站站点，用库里成功的每日账单
+// 按此刻的规则、结算方式与应付折扣再结算一次，不请求站点、不动渠道明细；每日账单不是成功的站点、已删除站点的记录不动，
+// 其他日期也不动。处理函数记成功与失败的审计，请求体不合法的在它之前返回，留给兜底审计。
+func TestPayableProviderResettle(t *testing.T) {
+	db := setupPayableSettlementTest(t)
+	owner := channelPushSeedSupplier(t, db, "pr-owner")
+	require.NoError(t, db.Model(owner).Update("payable_discount", 0.8).Error) // 旧记录的折扣是 0.7，之后改成了 0.8
+	next := channelPushSeedSupplier(t, db, "pr-next")
+	require.NoError(t, db.Model(next).Update("payable_discount", 0.5).Error)
+	payableSettlementSetMethod(t, db, next.Id, model.PayableSettlementUsage)
+	other := channelPushSeedSupplier(t, db, "pr-other")
+
+	// owner 的整站站点：A 当天成功、没有记录（当时按渠道明细结算）；R 当天的每日账单在重试中；C 有渠道指给 other（冲突）；
+	// N 的“全部渠道”规则是后来才改给 owner 的，当天还留着 next 的旧记录。
+	// M 的“全部渠道”规则已改给 next，当天仍留着 owner 的旧记录；X 有 owner 的旧记录，站点已删除。
+	siteA := payableSettlementSeedWholeSite(t, db, "pr-a", owner)
+	siteR := payableSettlementSeedWholeSite(t, db, "pr-r", owner)
+	siteC := payableSettlementSeedWholeSite(t, db, "pr-c", owner)
+	providerMappingSeedRule(t, db, siteC.Id, 5, other.Id, model.PayableRuleChannel)
+	siteM := payableSettlementSeedWholeSite(t, db, "pr-m", next)
+	siteX := payableSettlementSeedWholeSite(t, db, "pr-x", owner)
+	siteN := payableSettlementSeedWholeSite(t, db, "pr-n", owner)
+	const day, dayBefore = 20261125, 20261124
+	for _, bill := range []*model.ReceivableBill{
+		payableSettlementSuccessBill(siteA.Id, day, 1000000),
+		payableSettlementSuccessBill(siteA.Id, dayBefore, 999),
+		{SiteId: siteR.Id, BillDate: day, Status: model.ReceivableBillStatusRetrying},
+		payableSettlementSuccessBill(siteC.Id, day, 1500000),
+		payableSettlementSuccessBill(siteM.Id, day, 2500000),
+		payableSettlementSuccessBill(siteX.Id, day, 500000),
+		payableSettlementSuccessBill(siteN.Id, day, 4000000),
+	} {
+		require.NoError(t, db.Create(bill).Error)
+	}
+	d07 := payablePtr(0.7)
+	stale := map[int]model.PayableUsageSettlement{} // 站点 ID → owner 当天的旧记录
+	for _, record := range []model.PayableUsageSettlement{
+		{SiteId: siteA.Id, BillDate: dayBefore, Quota: 999},
+		{SiteId: siteR.Id, BillDate: day, Quota: 999},
+		{SiteId: siteC.Id, BillDate: day, Quota: 1500000},
+		{SiteId: siteM.Id, BillDate: day, Quota: 2500000},
+		{SiteId: siteX.Id, BillDate: day, Quota: 500000},
+	} {
+		record.ProviderId, record.ProviderName, record.QuotaPerUnit, record.PayableDiscount = owner.Id, "pr-owner", 500000, d07
+		record.CreatedTime, record.UpdatedTime = 1, 1
+		require.NoError(t, db.Create(&record).Error)
+		if record.BillDate == day {
+			stale[record.SiteId] = record
+		}
+	}
+	nextRecord := model.PayableUsageSettlement{SiteId: siteN.Id, BillDate: day, ProviderId: next.Id, ProviderName: "pr-next",
+		Quota: 4000000, QuotaPerUnit: 500000, PayableDiscount: payablePtr(0.5), CreatedTime: 1, UpdatedTime: 1}
+	require.NoError(t, db.Create(&nextRecord).Error)
+	require.NoError(t, db.Delete(siteX).Error)
+	// 渠道明细：重新结算一行都不动（提供商、折扣快照都不变）
+	task := payableSeedTask(t, db, day, model.PayableTaskSuccess)
+	payableSeedUsage(t, db, payableSeedPull(t, db, task, siteA.Id, model.PayablePullSuccess), 1, 0, payablePtr(int64(3000000)), owner.Id, d07)
+	payableSeedUsage(t, db, payableSeedPull(t, db, task, siteC.Id, model.PayablePullSuccess), 1, 0, payablePtr(int64(500000)), owner.Id, d07)
+	var usagesBefore []model.PayableChannelUsage
+	require.NoError(t, db.Order("id").Find(&usagesBefore).Error)
+
+	root := &model.User{Id: 1, Username: "root", Role: common.RoleRootUser}
+	resettle := func(body string) receivableReply {
+		t.Helper()
+		return receivableReplyOf(t, channelSupplierRequest(t, http.MethodPost, "/api/payable_bill/providers/resettle", body, root, nil,
+			ResettlePayableProviderBill))
+	}
+	ownerBody := `{"provider_id":` + strconv.Itoa(owner.Id) + `,"bill_date":20261125}`
+	type audit struct {
+		Success bool
+		Content string
+		Params  map[string]any
+	}
+	audits := func() []audit {
+		t.Helper()
+		var logs []model.AuditLog
+		require.NoError(t, model.LOG_DB.Where("action = ?", "payable_bill.resettle_provider").Order("id").Find(&logs).Error)
+		result := make([]audit, len(logs))
+		for i, log := range logs {
+			require.NotNil(t, log.Other.Op)
+			result[i] = audit{Success: log.Success, Content: log.Content, Params: providerMappingJSON(t, log.Other.Op.Params)}
+		}
+		return result
+	}
+	recordOf := func(siteID int) (model.PayableUsageSettlement, bool) {
+		t.Helper()
+		return payableSettlementOf(t, db, siteID, day)
+	}
+
+	// 1. owner 现在按使用明细结算
+	payableSettlementSetMethod(t, db, owner.Id, model.PayableSettlementUsage)
+	reply := resettle(ownerBody)
+	require.True(t, reply.Success, reply.MessageKey)
+	var data map[string]any
+	require.NoError(t, common.Unmarshal(reply.Data, &data))
+	assert.Equal(t, map[string]any{"provider_id": float64(owner.Id), "bill_date": float64(day), "settlement_method": "usage",
+		"usage_sites": float64(2), "unsynced_sites": float64(1), "deleted_sites": float64(1), "moved_sites": float64(1)}, data)
+	// N：next 的旧记录转给 owner（同一条记录，额度取当天每日账单，折扣取 owner 此刻的）
+	record, found := recordOf(siteN.Id)
+	require.True(t, found)
+	assert.Equal(t, nextRecord.Id, record.Id)
+	assert.Equal(t, owner.Id, record.ProviderId)
+	assert.Equal(t, "pr-owner", record.ProviderName)
+	assert.EqualValues(t, 4000000, record.Quota)
+	require.NotNil(t, record.PayableDiscount)
+	assert.Equal(t, 0.8, *record.PayableDiscount)
+	// A：按当天每日账单的额度、owner 此刻的折扣新建记录
+	record, found = recordOf(siteA.Id)
+	require.True(t, found)
+	assert.Equal(t, owner.Id, record.ProviderId)
+	assert.Equal(t, "pr-owner", record.ProviderName)
+	assert.EqualValues(t, 1000000, record.Quota)
+	require.NotNil(t, record.PayableDiscount)
+	assert.Equal(t, 0.8, *record.PayableDiscount)
+	// C：有冲突，删掉旧记录，这一天按渠道明细结算
+	_, found = recordOf(siteC.Id)
+	assert.False(t, found)
+	// M：规则已改给 next，记录按此刻的设置转给 next（额度取当天每日账单，折扣取 next 的），计入 moved_sites
+	record, found = recordOf(siteM.Id)
+	require.True(t, found)
+	assert.Equal(t, stale[siteM.Id].Id, record.Id)
+	assert.Equal(t, next.Id, record.ProviderId)
+	assert.Equal(t, "pr-next", record.ProviderName)
+	assert.EqualValues(t, 2500000, record.Quota)
+	require.NotNil(t, record.PayableDiscount)
+	assert.Equal(t, 0.5, *record.PayableDiscount)
+	// R（每日账单在重试中）、X（站点已删除）的记录原样不动；其他日期也不动
+	for _, siteID := range []int{siteR.Id, siteX.Id} {
+		record, found = recordOf(siteID)
+		require.True(t, found)
+		assert.Equal(t, stale[siteID], record)
+	}
+	record, found = payableSettlementOf(t, db, siteA.Id, dayBefore)
+	require.True(t, found)
+	assert.EqualValues(t, 999, record.Quota)
+	assert.Equal(t, d07, record.PayableDiscount)
+	logs := audits()
+	require.Len(t, logs, 1)
+	assert.Equal(t, audit{Success: true, Content: "Re-settled the bill of provider #" + strconv.Itoa(owner.Id), Params: map[string]any{
+		"provider_id": float64(owner.Id), "bill_date": float64(day), "provider_name": "pr-owner", "settlement_method": "usage",
+		"usage_sites": float64(2), "unsynced_sites": float64(1), "deleted_sites": float64(1), "moved_sites": float64(1)}}, logs[0])
+
+	// 2. owner 改回渠道明细结算：删掉 A、N 的记录；R 不该按使用明细结算，不算“未同步成功”；X 仍不动
+	payableSettlementSetMethod(t, db, owner.Id, model.PayableSettlementChannel)
+	reply = resettle(ownerBody)
+	require.True(t, reply.Success, reply.MessageKey)
+	require.NoError(t, common.Unmarshal(reply.Data, &data))
+	assert.Equal(t, map[string]any{"provider_id": float64(owner.Id), "bill_date": float64(day), "settlement_method": "channel",
+		"usage_sites": float64(0), "unsynced_sites": float64(0), "deleted_sites": float64(1), "moved_sites": float64(0)}, data)
+	for siteID, want := range map[int]bool{siteA.Id: false, siteC.Id: false, siteN.Id: false, siteR.Id: true, siteX.Id: true} {
+		_, found = recordOf(siteID)
+		assert.Equal(t, want, found, siteID)
+	}
+	record, found = recordOf(siteM.Id)
+	require.True(t, found)
+	assert.Equal(t, next.Id, record.ProviderId)
+
+	// 3. 用户已不是渠道供应商（普通用户、不存在）：处理函数记失败，记录不变
+	require.NoError(t, db.Model(other).Update("role", common.RoleCommonUser).Error)
+	var recordsBefore []model.PayableUsageSettlement
+	require.NoError(t, db.Order("id").Find(&recordsBefore).Error)
+	failed := []audit{}
+	for _, id := range []int{other.Id, 999999} {
+		reply = resettle(`{"provider_id":` + strconv.Itoa(id) + `,"bill_date":20261125}`)
+		assert.False(t, reply.Success, id)
+		assert.Equal(t, "The selected user is not a channel supplier", reply.MessageKey, id)
+		failed = append(failed, audit{Content: "Failed to re-settle the provider bill",
+			Params: map[string]any{"provider_id": float64(id), "bill_date": float64(day), "failure_reason": "invalid_provider"}})
+	}
+	logs = audits()
+	require.Len(t, logs, 4)
+	assert.Equal(t, failed, logs[2:])
+
+	// 4. 请求体不合法：在处理函数记审计之前返回，留给兜底审计
+	ownerID := strconv.Itoa(owner.Id)
+	for _, body := range []string{`{`, `{}`, `{"bill_date":20261125}`, `{"provider_id":` + ownerID + `}`,
+		`{"provider_id":0,"bill_date":20261125}`, `{"provider_id":` + ownerID + `,"bill_date":20261131}`,
+		`{"provider_id":` + ownerID + `,"bill_date":2026112}`} {
+		reply = resettle(body)
+		assert.False(t, reply.Success, body)
+		assert.Equal(t, "Invalid parameters", reply.MessageKey, body)
+	}
+	assert.Len(t, audits(), 4)
+	var recordsAfter []model.PayableUsageSettlement
+	require.NoError(t, db.Order("id").Find(&recordsAfter).Error)
+	assert.Equal(t, recordsBefore, recordsAfter)
+
+	var usagesAfter []model.PayableChannelUsage
+	require.NoError(t, db.Order("id").Find(&usagesAfter).Error)
+	assert.Equal(t, usagesBefore, usagesAfter)
+}
+
+// 重新结算在一个事务里先按主键锁住涉及的每日账单再结算（重新结算设计 3.3）：提交前，重新同步或重试成功写同一张日账单要等它提交，
+// 不会出现重新结算按读到的旧额度、覆盖同步刚写入新额度时保存的记录。
+func TestPayableProviderResettleLocksDailyBills(t *testing.T) {
+	db := setupPayableSettlementTest(t)
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		t.Skip("SQLite 的写事务是 BEGIN IMMEDIATE，本来就串行")
+	}
+	timeout := "SET SESSION innodb_lock_wait_timeout = 1"
+	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		timeout = "SET lock_timeout = '1s'"
+	}
+	owner := channelPushSeedSupplier(t, db, "pr-lock")
+	site := payableSettlementSeedWholeSite(t, db, "pr-lock", owner)
+	payableSettlementSetMethod(t, db, owner.Id, model.PayableSettlementUsage)
+	bill := payableSettlementSuccessBill(site.Id, 20261125, 1)
+	require.NoError(t, db.Create(bill).Error)
+
+	settled := false
+	model.PayableSettlementHook = func(siteID, billDate int) {
+		if siteID != site.Id {
+			return
+		}
+		settled = true
+		// 结算事务占着自己的连接，Connection 从连接池另取一条；被锁住时 1 秒后报错，而不是一直等
+		err := model.DB.Connection(func(conn *gorm.DB) error {
+			conn = conn.Session(&gorm.Session{NewDB: true})
+			if err := conn.Exec(timeout).Error; err != nil {
+				return err
+			}
+			return conn.Model(&model.ReceivableBill{}).Where("id = ?", bill.Id).Update("quota", 2).Error
+		})
+		// 被锁住而超时：MySQL 报 Lock wait timeout exceeded，PostgreSQL 报 canceling statement due to lock timeout
+		if assert.Error(t, err, "重新结算提交前，日账单应当被它锁住") {
+			assert.Regexp(t, `(?i)lock (wait )?timeout`, err.Error())
+		}
+	}
+	result, err := model.ResettlePayableProviderDay(owner.Id, 20261125, time.Now().Unix())
+	require.NoError(t, err)
+	assert.True(t, settled)
+	assert.Equal(t, 1, result.UsageSites)
+	record, found := payableSettlementOf(t, db, site.Id, 20261125)
+	require.True(t, found)
+	assert.EqualValues(t, 1, record.Quota)
+	assert.EqualValues(t, 1, receivableBillOf(t, db, site.Id, 20261125).Quota)
+}

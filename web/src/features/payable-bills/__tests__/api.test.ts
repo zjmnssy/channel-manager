@@ -24,10 +24,13 @@ import {
   exportPayableProviderBills,
   exportPayableUsages,
   listPayableSettlementMethods,
+  resettlePayableProviderBill,
   setPayableSettlementMethod,
 } from '../api'
 
-vi.mock('@/lib/api', () => ({ api: { get: vi.fn(), put: vi.fn() } }))
+vi.mock('@/lib/api', () => ({
+  api: { get: vi.fn(), put: vi.fn(), post: vi.fn() },
+}))
 
 const file = new Blob(['xlsx'], {
   type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -129,6 +132,36 @@ describe('payable settlement methods', () => {
     expect(api.put).toHaveBeenCalledWith(
       '/api/payable_bill/settlement_methods/6',
       { method: 'usage' }
+    )
+  })
+})
+
+describe('payable provider bill re-settlement', () => {
+  beforeEach(() => {
+    vi.mocked(api.post).mockReset()
+  })
+
+  it('sends the provider and bill date in the request body', async () => {
+    const response = {
+      success: true,
+      data: {
+        provider_id: 5,
+        bill_date: 20261123,
+        settlement_method: 'usage',
+        usage_sites: 2,
+        unsynced_sites: 0,
+        deleted_sites: 0,
+      },
+    }
+    vi.mocked(api.post).mockResolvedValue({ data: response })
+
+    await expect(resettlePayableProviderBill(5, 20261123)).resolves.toBe(
+      response
+    )
+
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/payable_bill/providers/resettle',
+      { provider_id: 5, bill_date: 20261123 }
     )
   })
 })

@@ -175,6 +175,17 @@ export type PayableBillOptions = {
 /** How a provider's daily consumption becomes payable bills. */
 export type PayableSettlementMethod = 'channel' | 'usage'
 
+/** The result of re-settling one provider's bill of one day. */
+export type PayableResettleResult = {
+  provider_id: number
+  bill_date: number // YYYYMMDD
+  settlement_method: PayableSettlementMethod // the provider's current method
+  usage_sites: number // sites now settled to the provider by daily bills
+  unsynced_sites: number // sites left on channel details: daily bill not synced
+  deleted_sites: number // deleted sites whose settlement was kept
+  moved_sites: number // sites whose record moved to another provider
+}
+
 /** A site whose "all site channels" rule points to the provider. */
 export type PayableWholeSite = {
   site_id: number

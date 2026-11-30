@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ThirdPartySiteRemoteUserRole } from '@/features/third-party-sites/types'
+
 export type ApiResponse<T> = {
   success: boolean
   message?: string
@@ -41,6 +43,7 @@ export type ChannelPushTask = {
   site_id: number
   site_name: string
   site_deleted: boolean
+  site_remote_user_role: ThirdPartySiteRemoteUserRole
   suppliers: SupplierRef[]
   task_type: ChannelPushTaskType
   interval_minutes: number
@@ -137,7 +140,11 @@ export type ChannelPushAction = {
 }
 
 export type ChannelPushOptions = {
-  sites: { id: number; name: string }[]
+  sites: {
+    id: number
+    name: string
+    remote_user_role: ThirdPartySiteRemoteUserRole
+  }[]
   suppliers: { id: number; username: string; display_name: string }[]
 }
 

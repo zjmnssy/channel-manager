@@ -402,6 +402,36 @@ func TestReceivableBillScanCreatesDueRows(t *testing.T) {
 	}
 }
 
+func TestReceivableBillReadsByRemoteUserRole(t *testing.T) {
+	db := setupReceivableBillTest(t)
+	adminFake, commonFake := newFakeStatSite(t), newFakeStatSite(t)
+	receivableSeedSite(t, db, "rb-role-admin", adminFake.server.URL, 1)
+	commonSite := receivableSeedSite(t, db, "rb-role-common", commonFake.server.URL, 1)
+	require.NoError(t, db.Model(commonSite).Update("remote_user_role", model.ThirdPartySiteRoleCommon).Error)
+
+	// 北京 11-23 02:05：每个站点 11-22 的日账单加 0 点、1 点两个小时，共 3 个请求
+	service.RunReceivableBillScan(context.Background(), time.Unix(1795370700, 0).UTC())
+
+	require.Len(t, adminFake.recorded(), 3)
+	for _, request := range adminFake.recorded() {
+		assert.Equal(t, "/api/log/stat", request.Path)
+	}
+	require.Len(t, commonFake.recorded(), 3)
+	for _, request := range commonFake.recorded() {
+		assert.Equal(t, "/api/log/self/stat", request.Path)
+		assert.Equal(t, []string{"1"}, request.Query["page_size"]) // 参数与管理员接口相同
+	}
+
+	// 普通用户站点 11-22 的日账单成功；重新同步也走 self/stat
+	bill := receivableBillOf(t, db, commonSite.Id, 20261122)
+	assert.Equal(t, model.ReceivableBillStatusSuccess, bill.Status)
+	_, after, err := service.ResyncReceivableBill(context.Background(), bill.Id)
+	require.NoError(t, err)
+	assert.Equal(t, model.ReceivableBillStatusSuccess, after.Status)
+	require.Len(t, commonFake.recorded(), 4)
+	assert.Equal(t, "/api/log/self/stat", commonFake.recorded()[3].Path)
+}
+
 func TestReceivableBillScanFillsGapsAfterDowntime(t *testing.T) {
 	db := setupReceivableBillTest(t)
 	fake := newFakeStatSite(t)

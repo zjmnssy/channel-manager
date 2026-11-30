@@ -58,11 +58,13 @@ var (
 )
 
 // ListDueChannelPushTasks returns enabled tasks whose 0 < next_run_at <= now
-// and whose site is not deleted, earliest first.
+// and whose site is not deleted, earliest first. Tasks on common-user sites are
+// not returned either (paused until the site is an admin again).
 func ListDueChannelPushTasks(now int64, limit int) ([]ChannelPushTask, error) {
 	var tasks []ChannelPushTask
+	// Tasks of common-user sites are paused and resume once the site is an admin again.
 	err := DB.Where("enabled = ? AND next_run_at > ? AND next_run_at <= ? AND site_id IN (?)",
-		true, 0, now, DB.Model(&ThirdPartySite{}).Select("id")).
+		true, 0, now, DB.Model(&ThirdPartySite{}).Select("id").Where("remote_user_role <> ?", ThirdPartySiteRoleCommon)).
 		Order("next_run_at asc").Order("id asc").Limit(limit).Find(&tasks).Error
 	return tasks, err
 }

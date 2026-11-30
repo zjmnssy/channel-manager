@@ -23,7 +23,10 @@ import { DiscountValue } from '@/components/discount-value'
 import { TruncatedText } from '@/components/truncated-text'
 import { formatBillDate } from '@/features/receivable-bills/lib/bill-date'
 
-import { THIRD_PARTY_SITE_TYPE_OPTIONS } from '../constants'
+import {
+  THIRD_PARTY_SITE_ROLE_OPTIONS,
+  THIRD_PARTY_SITE_TYPE_OPTIONS,
+} from '../constants'
 import type { ThirdPartySite } from '../types'
 import { DataTableRowActions } from './data-table-row-actions'
 
@@ -66,6 +69,16 @@ export function useThirdPartySitesColumns(): ColumnDef<ThirdPartySite>[] {
       accessorKey: 'bill_start_date',
       header: t('Bill Start Date'),
       cell: ({ row }) => formatBillDate(row.original.bill_start_date),
+    },
+    {
+      accessorKey: 'remote_user_role',
+      header: t('User Role'),
+      cell: ({ row }) => {
+        const option = THIRD_PARTY_SITE_ROLE_OPTIONS.find(
+          (item) => item.value === row.original.remote_user_role
+        )
+        return option ? t(option.labelKey) : row.original.remote_user_role
+      },
     },
     {
       accessorKey: 'remote_user_id',

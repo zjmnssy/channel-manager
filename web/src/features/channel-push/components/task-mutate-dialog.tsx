@@ -120,27 +120,41 @@ export function TaskMutateDialog(props: TaskMutateDialogProps) {
     enabled: props.open,
   })
 
+  // A site missing from the options (deleted) is not a common user site.
+  const selectedSite = optionsQuery.data?.sites.find(
+    (site) => String(site.id) === siteId
+  )
+
   // The backend already retries this read, so a failure is shown at once.
   const groupsQuery = useQuery({
     queryKey: ['channel-push', 'site-groups', siteId],
     queryFn: async () =>
       requireServerSuccess(await getChannelPushSiteGroups(Number(siteId)))
         .data ?? [],
-    enabled: props.open && siteId !== '',
+    enabled:
+      props.open &&
+      siteId !== '' &&
+      optionsQuery.isSuccess &&
+      selectedSite?.remote_user_role !== 'common',
     retry: false,
     meta: { errorToast: false },
   })
 
   const siteItems = useMemo(() => {
-    const items = (optionsQuery.data?.sites ?? []).map((site) => ({
-      value: String(site.id),
-      label: site.name,
-    }))
+    const sites = optionsQuery.data?.sites ?? []
+    const items = sites
+      .filter((site) => site.remote_user_role !== 'common')
+      .map((site) => ({ value: String(site.id), label: site.name }))
     const task = props.currentTask
     if (task && !items.some((item) => item.value === String(task.site_id))) {
+      // Listed but filtered out means a common user site; until the options
+      // arrive the task's own role stands in. Otherwise the site is deleted.
+      const isCommonUserSite = optionsQuery.data
+        ? sites.some((site) => site.id === task.site_id)
+        : task.site_remote_user_role === 'common'
       items.push({
         value: String(task.site_id),
-        label: `${task.site_name} · ${t('Site deleted')}`,
+        label: `${task.site_name} · ${isCommonUserSite ? t('Common user site') : t('Site deleted')}`,
       })
     }
     return items

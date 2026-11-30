@@ -150,6 +150,10 @@ func GetChannelPushSiteGroups(c *gin.Context) {
 		respondChannelPushError(c, err)
 		return
 	}
+	if site.IsCommonUser() {
+		respondChannelPushError(c, model.ErrChannelPushSiteNotAdmin)
+		return
+	}
 	options := service.ChannelPushDefaultOptions
 	options.MaxRetries = 2
 	options.MaxRetryAfter = 5 * time.Second
@@ -185,6 +189,10 @@ func respondChannelPushError(c *gin.Context, err error) {
 	}
 	if errors.Is(err, model.ErrThirdPartySiteNotFound) {
 		common.ApiErrorT(c, "Site does not exist")
+		return
+	}
+	if errors.Is(err, model.ErrChannelPushSiteNotAdmin) {
+		common.ApiErrorT(c, model.ErrChannelPushSiteNotAdmin.Error())
 		return
 	}
 	common.ApiError(c, err)

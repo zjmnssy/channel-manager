@@ -51,6 +51,7 @@ const site: ThirdPartySite = {
   name: 'Alpha',
   type: 'newapi',
   base_url: 'https://alpha.example.com',
+  remote_user_role: 'admin',
   remote_user_id: 7,
   receivable_discount: 0.85,
   bill_start_date: 20261101,
@@ -139,17 +140,25 @@ describe('ThirdPartySitesTable', () => {
       'Site Base URL',
       'Receivable Discount',
       'Bill Start Date',
+      'User Role',
       'Remote User ID',
       'Actions',
     ]) {
       expect(screen.getByRole('columnheader', { name })).toBeInTheDocument()
     }
     expect(screen.getByText('Native NewAPI')).toBeInTheDocument()
+    expect(screen.getByText('Admin')).toBeInTheDocument()
     expect(screen.getByText('https://alpha.example.com')).toBeInTheDocument()
     expect(screen.getByText('0.85')).toBeInTheDocument()
     expect(screen.getByText('2026-11-01')).toBeInTheDocument()
     expect(screen.getByText('7')).toBeInTheDocument()
     expect(get).toHaveBeenCalledWith('/api/third_party_site/?p=1&page_size=10')
+  })
+
+  it('shows Common User for a common user site', async () => {
+    await renderPage([{ ...site, remote_user_role: 'common' }])
+
+    expect(await screen.findByText('Common User')).toBeInTheDocument()
   })
 
   it.each([

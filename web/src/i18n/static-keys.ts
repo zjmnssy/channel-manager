@@ -932,6 +932,8 @@ export const STATIC_I18N_KEYS = [
   'The role of a platform finance user cannot be changed',
   // Third-party site labels, messages and API errors.
   'Native NewAPI',
+  'Common User',
+  'Unsupported user role',
   'Site created successfully',
   'Site updated successfully',
   'Site deleted successfully',
@@ -985,6 +987,7 @@ export const STATIC_I18N_KEYS = [
   'Supplier {{username}} already belongs to task {{task_id}} for this site',
   'Each supplier can be selected only once',
   'Unsupported task type',
+  'Channels can only be pushed to sites with an administrator account',
   'Target group must not exceed 64 characters',
   'User {{id}} is not a channel supplier',
   'Run details could not be saved: {{detail}}',
@@ -1014,6 +1017,7 @@ export const STATIC_I18N_KEYS = [
   "Replaced by the next day's pull task",
   'Site channel list exceeds the page limit',
   'Site reported {{total}} channels but {{count}} were pulled',
+  'The site account is not an administrator, so channel usage is not pulled',
   'Site returned an invalid channel list',
   // Payable bill errors of setting the provider of a channel usage.
   'Channel usage does not exist',

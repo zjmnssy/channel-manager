@@ -51,6 +51,7 @@ const periodicTask: ChannelPushTask = {
   site_id: 9,
   site_name: 'Alpha',
   site_deleted: false,
+  site_remote_user_role: 'admin',
   suppliers: [
     { id: 5, username: 'alice' },
     { id: 6, username: 'bob' },
@@ -74,7 +75,7 @@ async function renderPage(items: ChannelPushTask[] = [periodicTask]) {
         data: {
           success: true,
           data: {
-            sites: [{ id: 9, name: 'Alpha' }],
+            sites: [{ id: 9, name: 'Alpha', remote_user_role: 'admin' }],
             suppliers: [{ id: 5, username: 'alice', display_name: 'Alice' }],
           },
         },
@@ -190,6 +191,23 @@ describe('TasksTable', () => {
 
     expect(await screen.findByText('Alpha')).toBeInTheDocument()
     expect(screen.getByText('Site deleted')).toBeInTheDocument()
+  })
+
+  it('marks a task whose site is a common user site', async () => {
+    await renderPage([
+      { ...periodicTask, site_remote_user_role: 'common' },
+      {
+        ...periodicTask,
+        id: 2,
+        site_name: 'Beta',
+        site_deleted: true,
+        site_remote_user_role: 'common',
+      },
+    ])
+
+    expect(await screen.findByText('Alpha')).toBeInTheDocument()
+    expect(screen.getAllByText('Common user site')).toHaveLength(1)
+    expect(screen.getAllByText('Site deleted')).toHaveLength(1)
   })
 
   it('disables a task from the row menu and refreshes the list', async () => {

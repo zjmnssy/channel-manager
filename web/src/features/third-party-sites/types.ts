@@ -18,11 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export type ThirdPartySiteType = 'newapi'
 
+export type ThirdPartySiteRemoteUserRole = 'admin' | 'common'
+
 export interface ThirdPartySite {
   id: number
   name: string
   type: string
   base_url: string
+  remote_user_role: ThirdPartySiteRemoteUserRole
   remote_user_id: number
   receivable_discount: number
   /** Beijing date (YYYYMMDD) the site's daily bills start on */
@@ -35,6 +38,7 @@ export interface ThirdPartySitePayload {
   name: string
   type: ThirdPartySiteType
   base_url: string
+  remote_user_role: ThirdPartySiteRemoteUserRole
   remote_user_id: number
   receivable_discount: number
   bill_start_date: number

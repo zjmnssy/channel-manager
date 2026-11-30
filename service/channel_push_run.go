@@ -86,6 +86,9 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 	if err != nil {
 		return internalError(err)
 	}
+	if site.IsCommonUser() {
+		return common.NewMessage(model.ErrChannelPushSiteNotAdmin.Error())
+	}
 
 	client := NewChannelPushClient(site, options)
 	siteChannels, err := client.ListChannels(ctx)

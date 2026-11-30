@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"errors"
 	"net/url"
 	"strings"
@@ -14,14 +15,22 @@ import (
 
 const ThirdPartySiteTypeNewAPI = "newapi"
 
+const (
+	ThirdPartySiteRoleAdmin  = "admin"
+	ThirdPartySiteRoleCommon = "common"
+)
+
 var ErrThirdPartySiteNotFound = errors.New("Site does not exist")
 
 type ThirdPartySite struct {
-	Id                 int     `json:"id"`
-	Name               string  `json:"name" gorm:"size:128;not null"`
-	Type               string  `json:"type" gorm:"size:32;not null"`
-	BaseURL            string  `json:"base_url" gorm:"column:base_url;size:1024;not null"`
-	RemoteUserID       int     `json:"remote_user_id" gorm:"column:remote_user_id;not null"`
+	Id           int    `json:"id"`
+	Name         string `json:"name" gorm:"size:128;not null"`
+	Type         string `json:"type" gorm:"size:32;not null"`
+	BaseURL      string `json:"base_url" gorm:"column:base_url;size:1024;not null"`
+	RemoteUserID int    `json:"remote_user_id" gorm:"column:remote_user_id;not null"`
+	// RemoteUserRole is the role of the remote account, admin or common. A row saved
+	// before the column existed gets admin from the database default.
+	RemoteUserRole     string  `json:"remote_user_role" gorm:"column:remote_user_role;type:varchar(16);not null;default:'admin'"`
 	ApiKey             string  `json:"-" gorm:"column:api_key;type:text;not null"`
 	ReceivableDiscount float64 `json:"receivable_discount" gorm:"not null"`
 	// BillStartDate is the Beijing date (YYYYMMDD) daily receivable bills start on.
@@ -33,11 +42,20 @@ type ThirdPartySite struct {
 	DeletedAt     gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
+// IsCommonUser reports whether the remote account is a common user, which cannot read
+// the admin-only endpoints.
+func (site *ThirdPartySite) IsCommonUser() bool {
+	return site.RemoteUserRole == ThirdPartySiteRoleCommon
+}
+
 type ThirdPartySiteInput struct {
-	Name               string  `json:"name"`
-	Type               string  `json:"type"`
-	BaseURL            string  `json:"base_url"`
-	RemoteUserID       int     `json:"remote_user_id"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	BaseURL      string `json:"base_url"`
+	RemoteUserID int    `json:"remote_user_id"`
+	// RemoteUserRole is admin or common; empty means admin when creating and the stored
+	// role when editing.
+	RemoteUserRole     string  `json:"remote_user_role"`
 	ApiKey             string  `json:"api_key"`
 	ReceivableDiscount float64 `json:"receivable_discount"`
 	// BillStartDate is a Beijing date (YYYYMMDD); 0 means today when creating and the
@@ -135,6 +153,9 @@ func normalizeThirdPartySiteInput(input ThirdPartySiteInput, editing bool) (Thir
 	if utf8.RuneCountInString(baseURL) > 1024 {
 		return ThirdPartySiteInput{}, false, &ThirdPartySiteFieldError{Field: "base_url", Message: "Base URL must not exceed 1024 characters"}
 	}
+	if input.RemoteUserRole != "" && input.RemoteUserRole != ThirdPartySiteRoleAdmin && input.RemoteUserRole != ThirdPartySiteRoleCommon {
+		return ThirdPartySiteInput{}, false, &ThirdPartySiteFieldError{Field: "remote_user_role", Message: "Unsupported user role"}
+	}
 	if input.RemoteUserID <= 0 {
 		return ThirdPartySiteInput{}, false, &ThirdPartySiteFieldError{Field: "remote_user_id", Message: "Remote user ID must be a positive integer"}
 	}
@@ -163,6 +184,7 @@ func normalizeThirdPartySiteInput(input ThirdPartySiteInput, editing bool) (Thir
 		Type:               input.Type,
 		BaseURL:            baseURL,
 		RemoteUserID:       input.RemoteUserID,
+		RemoteUserRole:     input.RemoteUserRole,
 		ApiKey:             apiKey,
 		ReceivableDiscount: discount,
 		BillStartDate:      input.BillStartDate,
@@ -214,6 +236,7 @@ func CreateThirdPartySite(input ThirdPartySiteInput) (*ThirdPartySite, error) {
 		Type:               normalized.Type,
 		BaseURL:            normalized.BaseURL,
 		RemoteUserID:       normalized.RemoteUserID,
+		RemoteUserRole:     cmp.Or(normalized.RemoteUserRole, ThirdPartySiteRoleAdmin),
 		ApiKey:             normalized.ApiKey,
 		ReceivableDiscount: normalized.ReceivableDiscount,
 		BillStartDate:      billStartDate,
@@ -263,9 +286,12 @@ func UpdateThirdPartySite(id int, input ThirdPartySiteInput) (*ThirdPartySite, e
 		oldBaseURL := site.BaseURL
 		site.BaseURL = normalized.BaseURL
 		site.RemoteUserID = normalized.RemoteUserID
+		if normalized.RemoteUserRole != "" {
+			site.RemoteUserRole = normalized.RemoteUserRole
+		}
 		site.ReceivableDiscount = normalized.ReceivableDiscount
 		site.UpdatedTime = common.GetTimestamp()
-		columns := []string{"name", "type", "base_url", "remote_user_id", "receivable_discount", "bill_start_date", "updated_time"}
+		columns := []string{"name", "type", "base_url", "remote_user_id", "remote_user_role", "receivable_discount", "bill_start_date", "updated_time"}
 		if !keepApiKey {
 			site.ApiKey = normalized.ApiKey
 			columns = append(columns, "api_key")

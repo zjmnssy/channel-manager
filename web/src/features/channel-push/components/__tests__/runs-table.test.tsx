@@ -73,7 +73,7 @@ async function renderRuns(
   vi.mocked(channelPushApi.getChannelPushOptions).mockResolvedValue({
     success: true,
     data: {
-      sites: [{ id: 2, name: 'Alpha' }],
+      sites: [{ id: 2, name: 'Alpha', remote_user_role: 'admin' }],
       suppliers: [{ id: 5, username: 'alice', display_name: 'Alice' }],
     },
   })

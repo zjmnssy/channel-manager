@@ -427,6 +427,8 @@ type ReceivableStatAttempt struct {
 
 // ReadLogStatQuota reads the site's consumed quota between start and end (Unix seconds)
 // with a single request and no retry; the caller decides what to do with a failure.
+// An administrator site is read from /api/log/stat (all users), a common-user site from
+// /api/log/self/stat (the account's own consumption only).
 // A context that ends (shutdown, a closed page) counts as retryable, so the bill row is retried later.
 func (c *ChannelPushClient) ReadLogStatQuota(ctx context.Context, start, end int64) ReceivableStatAttempt {
 	query := url.Values{}
@@ -435,7 +437,12 @@ func (c *ChannelPushClient) ReadLogStatQuota(ctx context.Context, start, end int
 	query.Set("start_timestamp", strconv.FormatInt(start, 10))
 	query.Set("end_timestamp", strconv.FormatInt(end, 10))
 
-	const path = "/api/log/stat"
+	// /api/log/stat counts the consumption of every user and needs an administrator;
+	// /api/log/self/stat counts only the site account's own consumption.
+	path := "/api/log/stat"
+	if c.site.IsCommonUser() {
+		path = "/api/log/self/stat"
+	}
 	if err := c.pace(ctx); err != nil {
 		return ReceivableStatAttempt{Failure: common.NewMessage("Site request failed: {{detail}}", map[string]any{"detail": truncateText(err.Error(), channelPushMaxDetailLength)}), Retryable: true}
 	}

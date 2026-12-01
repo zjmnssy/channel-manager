@@ -406,6 +406,16 @@ func SetApiRouter(router *gin.Engine) {
 			providerMappingRuleRoute.GET("/preview", controller.PreviewProviderMappingRule)
 			providerMappingRuleRoute.GET("/channels", controller.SearchProviderMappingChannels)
 		}
+
+		wecomRobotRoute := apiRouter.Group("/wecom_robot")
+		wecomRobotRoute.Use(middleware.RootAuth())
+		{
+			wecomRobotRoute.GET("/", controller.GetWecomRobots)
+			wecomRobotRoute.POST("/", controller.CreateWecomRobot)
+			wecomRobotRoute.PUT("/:id", controller.UpdateWecomRobot)
+			wecomRobotRoute.DELETE("/:id", controller.DeleteWecomRobot)
+			wecomRobotRoute.POST("/:id/test", controller.SendWecomRobotTest)
+		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)
 		logRoute := apiRouter.Group("/log")

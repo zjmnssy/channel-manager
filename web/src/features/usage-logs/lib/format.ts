@@ -560,6 +560,11 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'provider_mapping.create': 'Created provider mapping rule #{{rule_id}}',
   'provider_mapping.update': 'Updated provider mapping rule #{{rule_id}}',
   'provider_mapping.delete': 'Deleted provider mapping rule #{{rule_id}}',
+  // WeCom robots
+  'wecom_robot.create': 'Created WeCom robot #{{robot_id}}',
+  'wecom_robot.update': 'Updated WeCom robot #{{robot_id}}',
+  'wecom_robot.delete': 'Deleted WeCom robot #{{robot_id}}',
+  'wecom_robot.test': 'Sent a test message with WeCom robot #{{robot_id}}',
   // Prefill groups
   'prefill_group.create': 'Created a prefill group',
   'prefill_group.update': 'Updated a prefill group',
@@ -677,6 +682,18 @@ export function renderAuditContent(
     other?.audit_info?.success === false
   ) {
     return t('Failed to change the provider mapping rule')
+  }
+  if (
+    op.action === 'wecom_robot.test' &&
+    other?.audit_info?.success === false
+  ) {
+    return t('Failed to send the WeCom test message')
+  }
+  if (
+    op.action.startsWith('wecom_robot.') &&
+    other?.audit_info?.success === false
+  ) {
+    return t('Failed to change the WeCom robot')
   }
   const template = AUDIT_TEMPLATES[op.action]
   if (!template) return null

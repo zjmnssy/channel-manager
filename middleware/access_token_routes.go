@@ -281,6 +281,13 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/provider_mapping_rule/preview":  accessTokenSessionRule,
 	"GET /api/provider_mapping_rule/channels": accessTokenSessionRule,
 
+	// router/api-router.go: /api/wecom_robot
+	"GET /api/wecom_robot/":          accessTokenSessionRule,
+	"POST /api/wecom_robot/":         accessTokenSessionRule,
+	"PUT /api/wecom_robot/:id":       accessTokenSessionRule,
+	"DELETE /api/wecom_robot/:id":    accessTokenSessionRule,
+	"POST /api/wecom_robot/:id/test": accessTokenSessionRule,
+
 	// router/api-router.go: /api/audit, /api/log, /api/data
 	"GET /api/audit/self":                       accessTokenScopeRule("usage:read"),
 	"GET /api/log/":                             accessTokenScopeRule("log:read"),

@@ -294,3 +294,17 @@ func TestHostJSONCodecConformance(t *testing.T) {
 		assert.JSONEq(t, ojson.GetBytes(raw, "messages.1.tool_calls").Raw, messages[1].Get("tool_calls").Raw)
 	})
 }
+
+func TestMarshalNoHTMLEscapeKeepsMarkup(t *testing.T) {
+	value := map[string]string{"content": `<font color="info">a & b</font> 中文`}
+	escaped, err := Marshal(value)
+	require.NoError(t, err)
+	assert.Contains(t, string(escaped), `\u003c`)
+
+	plain, err := MarshalNoHTMLEscape(value)
+	require.NoError(t, err)
+	assert.Equal(t, `{"content":"<font color=\"info\">a & b</font> 中文"}`, string(plain))
+	var decoded map[string]string
+	require.NoError(t, Unmarshal(plain, &decoded))
+	assert.Equal(t, value, decoded)
+}

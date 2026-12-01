@@ -382,6 +382,7 @@ func migrateDB() error {
 		&ReceivableBill{}, &ReceivableBillHour{},
 		&PayablePullTask{}, &PayablePullSite{}, &PayableChannelUsage{}, &PayableProviderOverride{},
 		&PayableSettlementMethod{}, &PayableUsageSettlement{},
+		&WecomRobot{},
 	)
 	if err != nil {
 		return err

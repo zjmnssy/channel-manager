@@ -95,6 +95,24 @@ func Marshal(v any) ([]byte, error) {
 	return kitutil.Marshal(v)
 }
 
+// MarshalNoHTMLEscape encodes like Marshal but keeps <, > and & as they are
+// instead of \u003c, \u003e and \u0026, and adds no trailing newline. Use it
+// only for external APIs that require those characters verbatim: WeCom rejects
+// \uxxxx escapes with errcode 40033 ("不能包含\uxxxx格式的字符").
+//
+// It calls the moego encoder directly and bypasses hostJSONCodec, which has no
+// way to keep those characters. Swapping the engine in hostJSONCodec does not
+// reach this function: change it here too.
+func MarshalNoHTMLEscape(v any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+}
+
 func IndentJson(data []byte) ([]byte, error) {
 	var buffer bytes.Buffer
 	if err := json.Indent(&buffer, data, "", "  "); err != nil {

@@ -1678,3 +1678,62 @@ it.each([
     )
   }
 )
+
+it.each([
+  ['wecom_robot.create', 'Created WeCom robot #4'],
+  ['wecom_robot.update', 'Updated WeCom robot #4'],
+  ['wecom_robot.delete', 'Deleted WeCom robot #4'],
+  ['wecom_robot.test', 'Sent a test message with WeCom robot #4'],
+])('renders the WeCom robot audit action %s', async (action, summary) => {
+  const detail = await buildMappingDetail(action, {
+    robot_id: 4,
+    name: 'Ops Group',
+  })
+  expect(detail.summary).toBe(summary)
+})
+
+it.each([
+  ['wecom_robot.create', 'Failed to change the WeCom robot'],
+  ['wecom_robot.update', 'Failed to change the WeCom robot'],
+  ['wecom_robot.delete', 'Failed to change the WeCom robot'],
+  ['wecom_robot.test', 'Failed to send the WeCom test message'],
+])(
+  'renders the failed WeCom robot audit action %s',
+  async (action, summary) => {
+    const detail = await buildMappingDetail(
+      action,
+      { robot_id: 4, name: 'Ops Group' },
+      false
+    )
+    expect(detail.summary).toBe(summary)
+  }
+)
+
+it('shows WeCom robot parameters with translated labels and values', async () => {
+  const detail = await buildMappingDetail('wecom_robot.update', {
+    robot_id: 4,
+    name: 'Ops Group',
+    enabled: false,
+    language: 'zh-TW',
+    webhook_changed: true,
+  })
+  expect(detail.fields).toEqual(
+    expect.arrayContaining([
+      { label: 'Robot ID', value: 4 },
+      { label: 'Status', value: 'Disabled' },
+      { label: 'Language', value: 'Traditional Chinese' },
+      { label: 'Webhook Changed', value: 'Yes' },
+    ])
+  )
+})
+
+it('shows the WeCom error code of a failed test message', async () => {
+  const detail = await buildMappingDetail(
+    'wecom_robot.test',
+    { robot_id: 4, name: 'Ops Group', errcode: 93000 },
+    false
+  )
+  expect(detail.fields).toEqual(
+    expect.arrayContaining([{ label: 'Error Code', value: 93000 }])
+  )
+})

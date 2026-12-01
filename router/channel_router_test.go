@@ -132,7 +132,7 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		common.RedisEnabled, common.SessionSecret, common.IsMasterNode = previousRedis, previousSecret, wasMaster
 		assert.NoError(t, sqlDB.Close())
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.PrefillGroup{}, &model.ThirdPartySite{}, &model.ChannelPushTask{}, &model.ChannelPushTaskSupplier{}, &model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}, &model.ReceivableBill{}, &model.ReceivableBillHour{}, &model.PayablePullTask{}, &model.PayablePullSite{}, &model.PayableChannelUsage{}, &model.PayableProviderOverride{}, &model.PayableSettlementMethod{}, &model.PayableUsageSettlement{}, &model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.PrefillGroup{}, &model.ThirdPartySite{}, &model.ChannelPushTask{}, &model.ChannelPushTaskSupplier{}, &model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}, &model.ReceivableBill{}, &model.ReceivableBillHour{}, &model.PayablePullTask{}, &model.PayablePullSite{}, &model.PayableChannelUsage{}, &model.PayableProviderOverride{}, &model.PayableSettlementMethod{}, &model.PayableUsageSettlement{}, &model.WecomRobot{}, &model.CasbinRule{}, &model.AuthzRole{}))
 	require.NoError(t, authz.Init(db))
 	require.NoError(t, i18n.Init())
 	sessions := map[int]string{}
@@ -204,6 +204,11 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		{method: http.MethodDelete, path: "/api/provider_mapping_rule/1", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/provider_mapping_rule/preview", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/provider_mapping_rule/channels", supplierStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/wecom_robot/", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/wecom_robot/", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPut, path: "/api/wecom_robot/1", supplierStatus: http.StatusForbidden},
+		{method: http.MethodDelete, path: "/api/wecom_robot/1", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/wecom_robot/1/test", supplierStatus: http.StatusForbidden},
 	}
 	for _, route := range channelPermissionRoutes {
 		if route.adminOnly {
@@ -263,6 +268,11 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		"DELETE /api/provider_mapping_rule/1":                                          true,
 		"GET /api/provider_mapping_rule/preview":                                       true,
 		"GET /api/provider_mapping_rule/channels":                                      true,
+		"GET /api/wecom_robot/":                                                        true,
+		"POST /api/wecom_robot/":                                                       true,
+		"PUT /api/wecom_robot/1":                                                       true,
+		"DELETE /api/wecom_robot/1":                                                    true,
+		"POST /api/wecom_robot/1/test":                                                 true,
 	}
 	for _, test := range tests {
 		key := test.method + " " + test.path

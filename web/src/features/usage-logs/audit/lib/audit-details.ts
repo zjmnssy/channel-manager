@@ -26,6 +26,7 @@ import { RULE_TYPE_LABEL_KEYS } from '@/features/provider-mapping-rules/constant
 import type { ProviderMappingRuleType } from '@/features/provider-mapping-rules/types'
 import { formatBillDate } from '@/features/receivable-bills/lib/bill-date'
 import { loginMethodLabel } from '@/features/security/components/login-session-utils'
+import { WECOM_ROBOT_LANGUAGE_OPTIONS } from '@/features/system-settings/integrations/wecom-robots/constants'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
 import dayjs from '@/lib/dayjs'
 import { ROLE } from '@/lib/roles'
@@ -245,6 +246,16 @@ export function auditFieldLabel(key: string, t: TFunction): string {
       return t('Sites Moved to Other Providers')
     case 'rule_id':
       return t('Rule ID')
+    case 'robot_id':
+      return t('Robot ID')
+    case 'enabled':
+      return t('Status')
+    case 'language':
+      return t('Language')
+    case 'webhook_changed':
+      return t('Webhook Changed')
+    case 'errcode':
+      return t('Error Code')
     case 'rule_type':
       return t('Rule Type')
     case 'applied_bill_dates':
@@ -763,6 +774,18 @@ export function buildAuditDetails(
     const sweepFailed = params.sweep_failed === true
     delete params.sweep_failed
     if (sweepFailed) params.sweep_result = t('Failed')
+  }
+  if (action.startsWith('wecom_robot.')) {
+    const language = WECOM_ROBOT_LANGUAGE_OPTIONS.find(
+      (option) => option.value === params.language
+    )
+    if (language) params.language = t(language.labelKey)
+    if (typeof params.enabled === 'boolean') {
+      params.enabled = params.enabled ? t('Enabled') : t('Disabled')
+    }
+    if (typeof params.webhook_changed === 'boolean') {
+      params.webhook_changed = params.webhook_changed ? t('Yes') : t('No')
+    }
   }
   if (
     action === 'channel.status_update_batch' &&

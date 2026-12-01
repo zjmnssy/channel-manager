@@ -187,3 +187,9 @@ const (
 	MsgPayableBillChannelManuallyDisabled       = "payable_bill.channel_status_type.manually_disabled"
 	MsgPayableBillChannelAutoDisabled           = "payable_bill.channel_status_type.auto_disabled"
 )
+
+// WeCom robot test message sent to the group
+const (
+	MsgWecomRobotTestTitle   = "wecom_robot.test_title"
+	MsgWecomRobotTestContent = "wecom_robot.test_content"
+)

@@ -254,3 +254,13 @@ func TestProviderMappingRuleRoutesRequireDashboardSession(t *testing.T) {
 		assert.Equal(t, "session", rule.Kind(), key)
 	}
 }
+
+func TestWecomRobotRoutesRequireDashboardSession(t *testing.T) {
+	for _, key := range []string{
+		"GET /api/wecom_robot/", "POST /api/wecom_robot/", "PUT /api/wecom_robot/:id", "DELETE /api/wecom_robot/:id", "POST /api/wecom_robot/:id/test",
+	} {
+		rule, ok := middleware.AccessTokenRouteRule(key)
+		require.True(t, ok, key)
+		assert.Equal(t, "session", rule.Kind(), key)
+	}
+}

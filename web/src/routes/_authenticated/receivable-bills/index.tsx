@@ -24,7 +24,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 export const receivableBillsSearchSchema = z.object({
-  tab: z.enum(['trend', 'daily']).optional().catch('trend'),
+  tab: z.enum(['trend', 'daily', 'reminders']).optional().catch('trend'),
   view: z.enum(['day', 'month']).optional().catch('day'),
   date: z.number().optional().catch(undefined), // day view, YYYYMMDD
   trendStart: z.number().optional().catch(undefined),

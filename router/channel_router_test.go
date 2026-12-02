@@ -132,7 +132,7 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		common.RedisEnabled, common.SessionSecret, common.IsMasterNode = previousRedis, previousSecret, wasMaster
 		assert.NoError(t, sqlDB.Close())
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.PrefillGroup{}, &model.ThirdPartySite{}, &model.ChannelPushTask{}, &model.ChannelPushTaskSupplier{}, &model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}, &model.ReceivableBill{}, &model.ReceivableBillHour{}, &model.PayablePullTask{}, &model.PayablePullSite{}, &model.PayableChannelUsage{}, &model.PayableProviderOverride{}, &model.PayableSettlementMethod{}, &model.PayableUsageSettlement{}, &model.WecomRobot{}, &model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.PrefillGroup{}, &model.ThirdPartySite{}, &model.ChannelPushTask{}, &model.ChannelPushTaskSupplier{}, &model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}, &model.ReceivableBill{}, &model.ReceivableBillHour{}, &model.PayablePullTask{}, &model.PayablePullSite{}, &model.PayableChannelUsage{}, &model.PayableProviderOverride{}, &model.PayableSettlementMethod{}, &model.PayableUsageSettlement{}, &model.WecomRobot{}, &model.ReceivableBillReminder{}, &model.CasbinRule{}, &model.AuthzRole{}))
 	require.NoError(t, authz.Init(db))
 	require.NoError(t, i18n.Init())
 	sessions := map[int]string{}
@@ -187,6 +187,12 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		{method: http.MethodPost, path: "/api/receivable_bill/daily/1/sync", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/receivable_bill/trend?view=day&date=20261122", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/receivable_bill/sites", supplierStatus: http.StatusForbidden, financeStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/receivable_bill/reminders", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/receivable_bill/reminders", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPut, path: "/api/receivable_bill/reminders/1", supplierStatus: http.StatusForbidden},
+		{method: http.MethodDelete, path: "/api/receivable_bill/reminders/1", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/receivable_bill/reminders/1/enabled", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/receivable_bill/reminders/1/test", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/tasks", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/tasks/1/sites", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/usages?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK},
@@ -251,6 +257,12 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		"POST /api/receivable_bill/daily/1/sync":                                       true,
 		"GET /api/receivable_bill/trend?view=day&date=20261122":                        true,
 		"GET /api/receivable_bill/sites":                                               true,
+		"GET /api/receivable_bill/reminders":                                           true,
+		"POST /api/receivable_bill/reminders":                                          true,
+		"PUT /api/receivable_bill/reminders/1":                                         true,
+		"DELETE /api/receivable_bill/reminders/1":                                      true,
+		"POST /api/receivable_bill/reminders/1/enabled":                                true,
+		"POST /api/receivable_bill/reminders/1/test":                                   true,
 		"GET /api/payable_bill/tasks":                                                  true,
 		"GET /api/payable_bill/tasks/1/sites":                                          true,
 		"GET /api/payable_bill/usages?start_date=20261101&end_date=20261123":           true,

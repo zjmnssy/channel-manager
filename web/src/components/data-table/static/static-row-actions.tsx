@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Pencil, Trash2 } from 'lucide-react'
+import type { ReactNode } from 'react'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -30,9 +31,12 @@ type StaticRowActionsProps = {
   editLabel: string
   deleteLabel: string
   menuLabel: string
-  onEdit: () => void
+  /** Without it the row has nothing to edit and shows no edit button. */
+  onEdit?: () => void
   /** Without it the row has nothing to delete and shows only the edit button. */
   onDelete?: () => void
+  /** Extra items of the row menu, shown above the delete item. */
+  menuItems?: ReactNode
   editDisabled?: boolean
   deleteDisabled?: boolean
 }
@@ -40,27 +44,32 @@ type StaticRowActionsProps = {
 export function StaticRowActions(props: StaticRowActionsProps) {
   return (
     <div className='flex justify-end gap-1'>
-      <Button
-        variant='ghost'
-        size='icon-sm'
-        onClick={props.onEdit}
-        disabled={props.editDisabled}
-        aria-label={props.editLabel}
-      >
-        <Pencil />
-      </Button>
-      {props.onDelete && (
+      {props.onEdit && (
+        <Button
+          variant='ghost'
+          size='icon-sm'
+          onClick={props.onEdit}
+          disabled={props.editDisabled}
+          aria-label={props.editLabel}
+        >
+          <Pencil />
+        </Button>
+      )}
+      {(props.onDelete || props.menuItems) && (
         <DataTableRowActionMenu ariaLabel={props.menuLabel}>
-          <DropdownMenuItem
-            onClick={props.onDelete}
-            disabled={props.deleteDisabled}
-            className='text-destructive focus:text-destructive'
-          >
-            {props.deleteLabel}
-            <DropdownMenuShortcut>
-              <Trash2 size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
+          {props.menuItems}
+          {props.onDelete && (
+            <DropdownMenuItem
+              onClick={props.onDelete}
+              disabled={props.deleteDisabled}
+              className='text-destructive focus:text-destructive'
+            >
+              {props.deleteLabel}
+              <DropdownMenuShortcut>
+                <Trash2 size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
         </DataTableRowActionMenu>
       )}
     </div>

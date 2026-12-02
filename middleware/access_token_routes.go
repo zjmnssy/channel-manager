@@ -254,11 +254,17 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/push/channel/options":            accessTokenSessionRule,
 
 	// router/api-router.go: /api/receivable_bill
-	"GET /api/receivable_bill/daily":           accessTokenSessionRule,
-	"GET /api/receivable_bill/daily/export":    accessTokenSessionRule,
-	"POST /api/receivable_bill/daily/:id/sync": accessTokenSessionRule,
-	"GET /api/receivable_bill/trend":           accessTokenSessionRule,
-	"GET /api/receivable_bill/sites":           accessTokenSessionRule,
+	"GET /api/receivable_bill/daily":                  accessTokenSessionRule,
+	"GET /api/receivable_bill/daily/export":           accessTokenSessionRule,
+	"POST /api/receivable_bill/daily/:id/sync":        accessTokenSessionRule,
+	"GET /api/receivable_bill/trend":                  accessTokenSessionRule,
+	"GET /api/receivable_bill/sites":                  accessTokenSessionRule,
+	"GET /api/receivable_bill/reminders":              accessTokenSessionRule,
+	"POST /api/receivable_bill/reminders":             accessTokenSessionRule,
+	"PUT /api/receivable_bill/reminders/:id":          accessTokenSessionRule,
+	"DELETE /api/receivable_bill/reminders/:id":       accessTokenSessionRule,
+	"POST /api/receivable_bill/reminders/:id/enabled": accessTokenSessionRule,
+	"POST /api/receivable_bill/reminders/:id/test":    accessTokenSessionRule,
 
 	// router/api-router.go: /api/payable_bill
 	"GET /api/payable_bill/tasks":                           accessTokenSessionRule,

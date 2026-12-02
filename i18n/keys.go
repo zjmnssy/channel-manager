@@ -193,3 +193,22 @@ const (
 	MsgWecomRobotTestTitle   = "wecom_robot.test_title"
 	MsgWecomRobotTestContent = "wecom_robot.test_content"
 )
+
+// Receivable bill reminder messages, always rendered in zh-CN
+const (
+	MsgReceivableBillReminderSubjectAmount = "receivable_bill_reminder.subject_amount"
+	MsgReceivableBillReminderSubjectCycle  = "receivable_bill_reminder.subject_cycle"
+	MsgReceivableBillReminderSite          = "receivable_bill_reminder.site"
+	MsgReceivableBillReminderPeriod        = "receivable_bill_reminder.period"
+	MsgReceivableBillReminderBillPeriod    = "receivable_bill_reminder.bill_period"
+	MsgReceivableBillReminderAmountTotal   = "receivable_bill_reminder.amount_total"
+	MsgReceivableBillReminderThreshold     = "receivable_bill_reminder.threshold"
+	MsgReceivableBillReminderTotal         = "receivable_bill_reminder.total"
+	MsgReceivableBillReminderMissing       = "receivable_bill_reminder.missing"
+	MsgReceivableBillReminderDetailTitle   = "receivable_bill_reminder.detail_title"
+	MsgReceivableBillReminderDetailOmitted = "receivable_bill_reminder.detail_omitted"
+	MsgReceivableBillReminderColumnDate    = "receivable_bill_reminder.column_date"
+	MsgReceivableBillReminderColumnAmount  = "receivable_bill_reminder.column_amount"
+	MsgReceivableBillReminderTestSubject   = "receivable_bill_reminder.test_subject"
+	MsgReceivableBillReminderTestContent   = "receivable_bill_reminder.test_content"
+)

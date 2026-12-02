@@ -173,6 +173,9 @@ func main() {
 	// Receivable bill scheduler, on the master node every minute
 	service.StartReceivableBillScheduler()
 
+	// Receivable bill reminder scheduler, on the master node every minute
+	service.StartReceivableBillReminderScheduler()
+
 	// 应付账单调度器，仅主节点，每分钟扫描一次
 	service.StartPayableBillScheduler()
 

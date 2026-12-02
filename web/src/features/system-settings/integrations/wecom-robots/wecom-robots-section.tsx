@@ -74,7 +74,7 @@ export function WecomRobotsSection() {
           </p>
           <p>
             {t(
-              'No notification is sent to these robots yet; this release only sets up the channel and the test message.'
+              'Bill reminders under Receivable Bills are sent to these robots. Other notifications are not sent here yet.'
             )}
           </p>
         </AlertDescription>

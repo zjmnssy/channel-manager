@@ -142,14 +142,14 @@ func DeleteWecomRobot(c *gin.Context) {
 		return
 	}
 	params["robot_id"] = id
-	robot, err := model.DeleteWecomRobot(id)
+	robot, affectedReminders, err := model.DeleteWecomRobot(id)
 	if err != nil {
 		respondWecomRobotError(c, err)
 		return
 	}
 	success = true
-	params["name"] = robot.Name
-	common.ApiSuccess(c, nil)
+	params["name"], params["affected_reminders"] = robot.Name, affectedReminders
+	common.ApiSuccess(c, gin.H{"affected_reminders": affectedReminders})
 }
 
 // SendWecomRobotTest sends one test message to the robot now, enabled or not, in the

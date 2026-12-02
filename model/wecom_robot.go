@@ -226,22 +226,31 @@ func UpdateWecomRobot(id int, input WecomRobotInput) (robot *WecomRobot, keyChan
 	return &stored, keyChanged, nil
 }
 
-// DeleteWecomRobot deletes the row for good and returns it.
-func DeleteWecomRobot(id int) (*WecomRobot, error) {
+// DeleteWecomRobot deletes the row for good and returns it, with the number of reminders
+// that listed it, which the same transaction takes it out of. The robot is locked before the
+// reminders are read: a reminder being saved with the robot holds that lock until it commits
+// (see lockReminderWecomRobots), so the reminders read here include it, and a save that comes
+// after the deletion no longer finds the robot.
+func DeleteWecomRobot(id int) (*WecomRobot, int64, error) {
 	var robot WecomRobot
+	var affected int64
 	err := wecomRobotDB().Transaction(func(tx *gorm.DB) error {
-		if err := tx.First(&robot, id).Error; err != nil {
+		if err := lockForUpdate(tx).First(&robot, id).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrWecomRobotNotFound
 			}
 			return err
 		}
+		var err error
+		if affected, err = RemoveWecomRobotFromReminders(tx, id); err != nil {
+			return err
+		}
 		return tx.Delete(&WecomRobot{}, id).Error
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return &robot, nil
+	return &robot, affected, nil
 }
 
 // RecordWecomRobotSend stores the result of a send made with key: a failure keeps its

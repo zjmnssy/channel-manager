@@ -25,6 +25,7 @@ import { useIsPlatformFinance } from '@/hooks/use-admin'
 
 import { DailyBillsTable } from './components/daily-bills-table'
 import { TrendPanel } from './components/trend-panel'
+import { RemindersPanel } from './reminders/components/reminders-panel'
 
 const route = getRouteApi('/_authenticated/receivable-bills/')
 
@@ -33,8 +34,8 @@ export function ReceivableBills() {
   const navigate = route.useNavigate()
   const platformFinance = useIsPlatformFinance()
   let tab = route.useSearch().tab ?? 'trend'
-  // Platform finance has only the daily bills; a URL asking for the trend
-  // shows them too.
+  // Platform finance has only the daily bills; a URL asking for the trend or
+  // the reminders shows them too.
   if (platformFinance) {
     tab = 'daily'
   }
@@ -47,7 +48,11 @@ export function ReceivableBills() {
           <Tabs
             value={tab}
             onValueChange={(value) => {
-              if (value === 'trend' || value === 'daily') {
+              if (
+                value === 'trend' ||
+                value === 'daily' ||
+                value === 'reminders'
+              ) {
                 void navigate({ search: (prev) => ({ ...prev, tab: value }) })
               }
             }}
@@ -59,10 +64,17 @@ export function ReceivableBills() {
                 </TabsTrigger>
               )}
               <TabsTrigger value='daily'>{t('Daily Bills')}</TabsTrigger>
+              {!platformFinance && (
+                <TabsTrigger value='reminders'>
+                  {t('Bill Reminders')}
+                </TabsTrigger>
+              )}
             </TabsList>
           </Tabs>
           <div className='min-h-0 flex-1'>
-            {tab === 'daily' ? <DailyBillsTable /> : <TrendPanel />}
+            {tab === 'daily' && <DailyBillsTable />}
+            {tab === 'trend' && <TrendPanel />}
+            {tab === 'reminders' && <RemindersPanel />}
           </div>
         </div>
       </SectionPageLayout.Content>

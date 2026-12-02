@@ -74,6 +74,17 @@ function mockList(data: WecomRobot[]) {
   })
 }
 
+function mockListWithReminders(reminders: { wecom_robot_ids: number[] }[]) {
+  return vi.spyOn(api, 'get').mockImplementation((url: string) =>
+    Promise.resolve({
+      data: {
+        success: true,
+        data: url.includes('receivable_bill') ? reminders : robots,
+      },
+    })
+  )
+}
+
 function rowOf(name: string) {
   const row = screen.getByText(name).closest('tr')
   if (!row) throw new Error(`row of ${name} not found`)
@@ -304,6 +315,53 @@ describe('WecomRobotsSection delete', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
 
     await waitFor(() => expect(del).toHaveBeenCalledWith('/api/wecom_robot/2'))
+  })
+
+  it('does not fetch the bill reminders until a delete confirmation is open', async () => {
+    const get = mockListWithReminders([{ wecom_robot_ids: [2] }])
+    renderSection()
+
+    await screen.findByText('Backup Group')
+
+    expect(get).not.toHaveBeenCalledWith('/api/receivable_bill/reminders')
+  })
+
+  it('says how many bill reminders use the robot before it is deleted', async () => {
+    mockListWithReminders([
+      { wecom_robot_ids: [1, 2] },
+      { wecom_robot_ids: [2] },
+    ])
+    const user = userEvent.setup()
+    renderSection()
+
+    await screen.findByText('Backup Group')
+    await user.click(
+      within(rowOf('Backup Group')).getByRole('button', { name: 'Open menu' })
+    )
+    await user.click(await screen.findByRole('menuitem', { name: /Delete/ }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(
+      await within(dialog).findByText(/This robot is used by 2 bill reminders/)
+    ).toBeInTheDocument()
+  })
+
+  it('adds no warning for a robot no bill reminder uses', async () => {
+    const get = mockListWithReminders([{ wecom_robot_ids: [2] }])
+    const user = userEvent.setup()
+    renderSection()
+
+    await screen.findByText('Ops Group')
+    await user.click(
+      within(rowOf('Ops Group')).getByRole('button', { name: 'Open menu' })
+    )
+    await user.click(await screen.findByRole('menuitem', { name: /Delete/ }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    await waitFor(() =>
+      expect(get).toHaveBeenCalledWith('/api/receivable_bill/reminders')
+    )
+    expect(within(dialog).queryByText(/is used by/)).not.toBeInTheDocument()
   })
 
   it('shows the server reason and keeps the dialog open when deleting fails', async () => {

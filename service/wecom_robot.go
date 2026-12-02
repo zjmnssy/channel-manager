@@ -200,29 +200,21 @@ func runWecomQueue(robotID int, queue *wecomQueue) {
 	}
 }
 
-// deliverQueuedWecomMessage sends a queued message to the robot as it is now, reading it
-// again before every attempt, retries included: a robot deleted or disabled meanwhile drops
-// the message without recording anything, and a changed address is used. A failure is
-// retried as its kind allows, up to MaxAttempts sends in all, and the final result is
-// recorded with the robot as read for the last attempt, so it lands only while that address
-// is current. A panic is logged and the worker goes on with the next message.
-func deliverQueuedWecomMessage(robotID int, message WecomMessage) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			common.SysError(common.LogText("WeCom robot #%d send worker panicked: %v", robotID, recovered))
-		}
-	}()
-	var robot *model.WecomRobot
-	var failure *common.Message
+// attemptWecomDelivery sends a message to the robot as it is now, reading it again before
+// every attempt, retries included: a robot deleted or disabled meanwhile stops the delivery
+// and comes back as a nil robot, and a changed address is used. A failure is retried as its
+// kind allows, up to MaxAttempts sends in all. It returns the robot as read for the last
+// attempt together with the reason that attempt failed, or nil on success; recording the
+// result is the caller's to do, so it lands only while that address is current.
+func attemptWecomDelivery(robotID int, message WecomMessage) (*model.WecomRobot, *common.Message) {
 	for attempt := 1; ; attempt++ {
-		robot = enabledWecomRobot(robotID)
+		robot := enabledWecomRobot(robotID)
 		if robot == nil {
-			return
+			return nil, nil
 		}
-		var retry wecomRetryKind
-		failure, retry = sendWecomPaced(robot.Id, robot.WebhookKey, message)
+		failure, retry := sendWecomPaced(robot.Id, robot.WebhookKey, message)
 		if failure == nil || retry == wecomNoRetry || attempt >= WecomRobotSendOptions.MaxAttempts {
-			break
+			return robot, failure
 		}
 		delay := WecomRobotSendOptions.RateLimitDelay
 		if retry == wecomRetryAfterDelays {
@@ -234,7 +226,45 @@ func deliverQueuedWecomMessage(robotID int, message WecomMessage) {
 		}
 		time.Sleep(delay)
 	}
+}
+
+// deliverQueuedWecomMessage sends a queued message with attemptWecomDelivery: a robot
+// deleted or disabled meanwhile drops the message without recording anything, and any other
+// outcome is recorded as the robot's last send. A panic is logged and the worker goes on
+// with the next message.
+func deliverQueuedWecomMessage(robotID int, message WecomMessage) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			common.SysError(common.LogText("WeCom robot #%d send worker panicked: %v", robotID, recovered))
+		}
+	}()
+	robot, failure := attemptWecomDelivery(robotID, message)
+	if robot == nil {
+		return
+	}
 	recordWecomSend(robot, failure)
+}
+
+// SendWecomRobotMessageSync sends one message to the robot and waits for the outcome, which
+// a queued send cannot report. The content is the caller's, already written in the language
+// it is to be read in, and is cut to what WeCom accepts. The send keeps the robot's gap and
+// the retry rules of a queued send and is recorded as the robot's last send, so both ways of
+// sending leave the same trail. It returns nil on success or the reason of the failure.
+//
+// A robot that is disabled is a failure, not a message silently dropped: the caller shows it
+// so the operator can see that the notice did not go out. The same reason covers a robot
+// disabled or deleted between this check and a send, which only a concurrent edit can do.
+func SendWecomRobotMessageSync(robot *model.WecomRobot, message WecomMessage) *common.Message {
+	if !robot.Enabled {
+		return common.NewMessage("The robot is disabled")
+	}
+	message.Content = TruncateWecomContent(message.Type, message.Content)
+	sent, failure := attemptWecomDelivery(robot.Id, message)
+	if sent == nil {
+		return common.NewMessage("The robot is disabled")
+	}
+	recordWecomSend(sent, failure)
+	return failure
 }
 
 // recordWecomSend stores the final result of a send as the robot's last send, unless the

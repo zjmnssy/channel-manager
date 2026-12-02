@@ -35,8 +35,10 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { ReceivableBills } from '..'
 import * as billApi from '../api'
+import * as reminderApi from '../reminders/api'
 
 vi.mock('../api')
+vi.mock('../reminders/api')
 // VChart cannot be loaded under node.
 vi.mock('@visactor/react-vchart', () => ({ VChart: () => null }))
 
@@ -54,6 +56,10 @@ async function renderPage(initialUrl = '/receivable-bills/') {
   vi.mocked(billApi.getReceivableBillTrend).mockResolvedValue({
     success: true,
     data: { view: 'day', labels: [], series: [], missing_count: 0 },
+  })
+  vi.mocked(reminderApi.listReminders).mockResolvedValue({
+    success: true,
+    data: [],
   })
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {}, initAsync: false })
@@ -97,6 +103,7 @@ afterEach(() => {
   vi.mocked(billApi.listReceivableBills).mockReset()
   vi.mocked(billApi.listReceivableBillSites).mockReset()
   vi.mocked(billApi.getReceivableBillTrend).mockReset()
+  vi.mocked(reminderApi.listReminders).mockReset()
 })
 
 describe('ReceivableBills page for a platform finance user', () => {
@@ -125,19 +132,42 @@ describe('ReceivableBills page for a platform finance user', () => {
     ])
     expect(billApi.getReceivableBillTrend).not.toHaveBeenCalled()
   })
+
+  it('shows a platform finance user the daily bills when the URL asks for the reminders', async () => {
+    await renderPage('/receivable-bills/?tab=reminders')
+
+    await waitFor(() => expect(billApi.listReceivableBills).toHaveBeenCalled())
+    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
+      'Daily Bills',
+    ])
+    expect(reminderApi.listReminders).not.toHaveBeenCalled()
+  })
 })
 
 describe('ReceivableBills page for the super administrator', () => {
-  it('keeps both tabs for the super administrator', async () => {
+  it('keeps all three tabs for the super administrator', async () => {
     useAuthStore
       .getState()
       .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
     await renderPage()
 
-    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(2))
+    await waitFor(() => expect(screen.getAllByRole('tab')).toHaveLength(3))
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       'Consumption Trend',
       'Daily Bills',
+      'Bill Reminders',
     ])
+  })
+
+  it('lists the reminders on the Bill Reminders tab', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    await renderPage('/receivable-bills/?tab=reminders')
+
+    expect(
+      await screen.findByText('No bill reminders configured yet.')
+    ).toBeInTheDocument()
+    expect(reminderApi.listReminders).toHaveBeenCalled()
   })
 })

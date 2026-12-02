@@ -246,6 +246,10 @@ export function auditFieldLabel(key: string, t: TFunction): string {
       return t('Sites Moved to Other Providers')
     case 'rule_id':
       return t('Rule ID')
+    case 'reminder_id':
+      return t('Reminder ID')
+    case 'affected_reminders':
+      return t('Affected Bill Reminders')
     case 'robot_id':
       return t('Robot ID')
     case 'enabled':
@@ -786,6 +790,12 @@ export function buildAuditDetails(
     if (typeof params.webhook_changed === 'boolean') {
       params.webhook_changed = params.webhook_changed ? t('Yes') : t('No')
     }
+  }
+  if (
+    action === 'receivable_bill_reminder.set_enabled' &&
+    typeof params.enabled === 'boolean'
+  ) {
+    params.enabled = params.enabled ? t('Enabled') : t('Disabled')
   }
   if (
     action === 'channel.status_update_batch' &&

@@ -225,6 +225,8 @@ func TestReceivableBillRoutesRequireDashboardSession(t *testing.T) {
 	for _, key := range []string{
 		"GET /api/receivable_bill/daily", "GET /api/receivable_bill/daily/export", "POST /api/receivable_bill/daily/:id/sync",
 		"GET /api/receivable_bill/trend", "GET /api/receivable_bill/sites",
+		"GET /api/receivable_bill/reminders", "POST /api/receivable_bill/reminders", "PUT /api/receivable_bill/reminders/:id",
+		"DELETE /api/receivable_bill/reminders/:id", "POST /api/receivable_bill/reminders/:id/enabled", "POST /api/receivable_bill/reminders/:id/test",
 	} {
 		rule, ok := middleware.AccessTokenRouteRule(key)
 		require.True(t, ok, key)

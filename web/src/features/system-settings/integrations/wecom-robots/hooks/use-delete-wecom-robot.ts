@@ -21,6 +21,7 @@ import { isAxiosError } from 'axios'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { REMINDERS_QUERY_KEY } from '@/features/receivable-bills/reminders/constants'
 import { handleServerError } from '@/lib/handle-server-error'
 import {
   createServerError,
@@ -53,6 +54,8 @@ export function useDeleteWecomRobot() {
     onSuccess: () => {
       toast.success(t(SUCCESS_MESSAGES.ROBOT_DELETED))
       void queryClient.invalidateQueries({ queryKey: WECOM_ROBOTS_QUERY_KEY })
+      // The server also took the robot out of the reminders that listed it.
+      void queryClient.invalidateQueries({ queryKey: REMINDERS_QUERY_KEY })
     },
     onError: (error: Error) => handleServerError(error),
   })

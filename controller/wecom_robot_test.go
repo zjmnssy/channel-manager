@@ -33,7 +33,7 @@ const wecomRobotTestKey = "0123456789abcdef-WECOM_key"
 func setupWecomRobotTest(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := setupThirdPartySiteTest(t)
-	require.NoError(t, db.AutoMigrate(&model.WecomRobot{}, &model.AuditLog{}))
+	require.NoError(t, db.AutoMigrate(&model.WecomRobot{}, &model.ReceivableBillReminder{}, &model.AuditLog{}))
 	clearTables := func() {
 		for _, table := range []any{&model.WecomRobot{}, &model.AuditLog{}} {
 			// A fresh session per table: GORM reuses the Statement of a stored session, so every Delete would hit the first table.
@@ -679,7 +679,7 @@ func TestWecomRobotQueueRereadsRobot(t *testing.T) {
 	robotB := createWecomRobot(t, "B", "wecom-b-key-0001", "zh-CN", true)
 	disabledRobot := createWecomRobot(t, "Disabled", "wecom-c-key-0001", "zh-CN", false)
 	deletedRobot := createWecomRobot(t, "Deleted", "wecom-d-key-0001", "zh-CN", true)
-	_, err := model.DeleteWecomRobot(deletedRobot.Id)
+	_, _, err := model.DeleteWecomRobot(deletedRobot.Id)
 	require.NoError(t, err)
 	holdA, holdB := newWecomGate(), newWecomGate()
 	beforeB2 := make(chan model.WecomRobot, 1)

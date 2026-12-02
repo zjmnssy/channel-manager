@@ -354,6 +354,12 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			receivableBillRoute.POST("/daily/:id/sync", controller.ResyncReceivableBill)
 			receivableBillRoute.GET("/trend", controller.GetReceivableBillTrend)
+			receivableBillRoute.GET("/reminders", controller.GetReceivableBillReminders)
+			receivableBillRoute.POST("/reminders", controller.CreateReceivableBillReminder)
+			receivableBillRoute.PUT("/reminders/:id", controller.UpdateReceivableBillReminder)
+			receivableBillRoute.DELETE("/reminders/:id", controller.DeleteReceivableBillReminder)
+			receivableBillRoute.POST("/reminders/:id/enabled", controller.SetReceivableBillReminderEnabled)
+			receivableBillRoute.POST("/reminders/:id/test", controller.SendReceivableBillReminderTest)
 		}
 		// 每日账单的列表、导出和站点筛选项只给超管和平台财务，普通管理员不能访问。
 		receivableBillReadRoute := apiRouter.Group("/receivable_bill")

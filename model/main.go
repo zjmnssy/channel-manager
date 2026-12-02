@@ -379,7 +379,7 @@ func migrateDB() error {
 		&ThirdPartySite{},
 		&ChannelPushTask{}, &ChannelPushTaskSupplier{},
 		&ChannelPushRun{}, &ChannelPushRunSupplier{},
-		&ReceivableBill{}, &ReceivableBillHour{},
+		&ReceivableBill{}, &ReceivableBillHour{}, &ReceivableBillReminder{},
 		&PayablePullTask{}, &PayablePullSite{}, &PayableChannelUsage{}, &PayableProviderOverride{},
 		&PayableSettlementMethod{}, &PayableUsageSettlement{},
 		&WecomRobot{},

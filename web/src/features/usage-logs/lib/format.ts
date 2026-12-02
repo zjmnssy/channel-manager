@@ -547,6 +547,14 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'channel_push.task_toggle': 'Enabled or disabled a channel push task',
   // Receivable bills
   'receivable_bill.sync': 'Resynced receivable bill #{{bill_id}}',
+  // Bill reminders
+  'receivable_bill_reminder.create': 'Created bill reminder #{{reminder_id}}',
+  'receivable_bill_reminder.update': 'Updated bill reminder #{{reminder_id}}',
+  'receivable_bill_reminder.delete': 'Deleted bill reminder #{{reminder_id}}',
+  'receivable_bill_reminder.set_enabled':
+    'Switched bill reminder #{{reminder_id}}',
+  'receivable_bill_reminder.test':
+    'Sent a test of bill reminder #{{reminder_id}}',
   // Payable bills
   'payable_bill.set_provider':
     'Set the provider of channel usage #{{usage_id}}',
@@ -657,6 +665,18 @@ export function renderAuditContent(
     other?.audit_info?.success === false
   ) {
     return t('Failed receivable bill resync')
+  }
+  if (
+    op.action === 'receivable_bill_reminder.test' &&
+    other?.audit_info?.success === false
+  ) {
+    return t('Failed to send the bill reminder test')
+  }
+  if (
+    op.action.startsWith('receivable_bill_reminder.') &&
+    other?.audit_info?.success === false
+  ) {
+    return t('Failed to change the bill reminder')
   }
   if (
     (op.action === 'payable_bill.set_provider' ||

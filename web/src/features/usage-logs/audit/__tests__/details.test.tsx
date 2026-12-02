@@ -1737,3 +1737,64 @@ it('shows the WeCom error code of a failed test message', async () => {
     expect.arrayContaining([{ label: 'Error Code', value: 93000 }])
   )
 })
+
+it('labels the bill reminders a deleted WeCom robot was taken out of', async () => {
+  const detail = await buildMappingDetail('wecom_robot.delete', {
+    robot_id: 4,
+    name: 'Ops Group',
+    affected_reminders: 2,
+  })
+  expect(detail.fields).toEqual(
+    expect.arrayContaining([{ label: 'Affected Bill Reminders', value: 2 }])
+  )
+})
+
+it.each([
+  [true, 'Enabled'],
+  [false, 'Disabled'],
+])(
+  'shows a bill reminder switched to enabled %s as %s',
+  async (enabled, status) => {
+    const detail = await buildMappingDetail(
+      'receivable_bill_reminder.set_enabled',
+      { reminder_id: 5, name: 'Monthly check', site_id: 3, enabled }
+    )
+    expect(detail.fields).toEqual(
+      expect.arrayContaining([
+        { label: 'Reminder ID', value: 5 },
+        { label: 'Status', value: status },
+      ])
+    )
+  }
+)
+
+it.each([
+  ['receivable_bill_reminder.create', 'Created bill reminder #5'],
+  ['receivable_bill_reminder.update', 'Updated bill reminder #5'],
+  ['receivable_bill_reminder.delete', 'Deleted bill reminder #5'],
+  ['receivable_bill_reminder.set_enabled', 'Switched bill reminder #5'],
+  ['receivable_bill_reminder.test', 'Sent a test of bill reminder #5'],
+])('renders the bill reminder audit action %s', async (action, summary) => {
+  const detail = await buildMappingDetail(action, {
+    reminder_id: 5,
+    name: 'Monthly check',
+  })
+  expect(detail.summary).toBe(summary)
+})
+
+it.each([
+  ['receivable_bill_reminder.create', 'Failed to change the bill reminder'],
+  ['receivable_bill_reminder.update', 'Failed to change the bill reminder'],
+  ['receivable_bill_reminder.delete', 'Failed to change the bill reminder'],
+  [
+    'receivable_bill_reminder.set_enabled',
+    'Failed to change the bill reminder',
+  ],
+  ['receivable_bill_reminder.test', 'Failed to send the bill reminder test'],
+])(
+  'renders the failed bill reminder audit action %s',
+  async (action, summary) => {
+    const detail = await buildMappingDetail(action, { reminder_id: 5 }, false)
+    expect(detail.summary).toBe(summary)
+  }
+)

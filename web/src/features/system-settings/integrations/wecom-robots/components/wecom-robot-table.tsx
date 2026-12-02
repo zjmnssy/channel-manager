@@ -31,6 +31,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { useWecomRobotReminderCount } from '@/features/receivable-bills/reminders/hooks/use-reminders'
 import { formatTimestampToDate } from '@/lib/format'
 
 import { WECOM_ROBOT_LANGUAGE_OPTIONS } from '../constants'
@@ -84,6 +85,8 @@ export function WecomRobotTable(props: WecomRobotTableProps) {
   const { t } = useTranslation()
   const deleteRobot = useDeleteWecomRobot()
   const [deleteTarget, setDeleteTarget] = useState<WecomRobot | null>(null)
+  // Counted from the bill reminders while the confirmation is open.
+  const reminderCount = useWecomRobotReminderCount(deleteTarget?.id ?? null)
 
   const handleDelete = () => {
     if (!deleteTarget) return
@@ -172,10 +175,24 @@ export function WecomRobotTable(props: WecomRobotTableProps) {
         open={!!deleteTarget}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
         title={t('Delete Robot')}
-        desc={t(
-          'Delete robot {{name}}? Its group will no longer receive notifications from this platform.',
-          { name: deleteTarget?.name ?? '' }
-        )}
+        desc={
+          <>
+            <span className='block'>
+              {t(
+                'Delete robot {{name}}? Its group will no longer receive notifications from this platform.',
+                { name: deleteTarget?.name ?? '' }
+              )}
+            </span>
+            {!!reminderCount.data && (
+              <span className='mt-2 block font-medium'>
+                {t(
+                  'This robot is used by {{n}} bill reminders. Deleting it removes it from them, and a reminder left with no channel cannot send.',
+                  { n: reminderCount.data }
+                )}
+              </span>
+            )}
+          </>
+        }
         confirmText={t('Delete')}
         destructive
         handleConfirm={handleDelete}

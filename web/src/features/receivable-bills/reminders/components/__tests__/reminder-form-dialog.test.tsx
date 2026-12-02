@@ -229,6 +229,30 @@ describe('ReminderFormDialog create', () => {
     expect(form.getByRole('button', { name: '31' })).toBeVisible()
   })
 
+  it('fills a chosen weekday or day of the month with the primary color, so it stands out on the dialog', async () => {
+    const user = userEvent.setup()
+    const dialog = await openDialog()
+    const form = within(dialog)
+
+    await user.click(form.getByRole('checkbox', { name: 'Cycle reminder' }))
+    const monday = form.getByRole('button', { name: 'Mon' })
+    await user.click(monday)
+    expect(monday).toHaveAttribute('aria-pressed', 'true')
+    expect(monday).toHaveClass(
+      'aria-pressed:bg-primary',
+      'aria-pressed:text-primary-foreground'
+    )
+
+    await user.click(form.getByRole('radio', { name: 'Monthly' }))
+    const fifteenth = form.getByRole('button', { name: '15' })
+    await user.click(fifteenth)
+    expect(fifteenth).toHaveAttribute('aria-pressed', 'true')
+    expect(fifteenth).toHaveClass(
+      'aria-pressed:bg-primary',
+      'aria-pressed:text-primary-foreground'
+    )
+  })
+
   it('has an enabled switch that is on, and sends enabled false once it is turned off', async () => {
     const post = vi.spyOn(api, 'post').mockResolvedValue({
       data: { success: true, data: stored },

@@ -54,6 +54,12 @@ type ReminderModeFieldsProps = {
 
 const COMBINE_MODES = ['concurrent', 'exclusive'] as const
 
+// The shared toggle marks a pressed item with bg-muted alone, which is the
+// dialog's own background in the dark theme and next to it in the light one.
+// A chosen day takes the primary color instead, like a picked calendar date.
+const REMINDER_DAY_ITEM_CLASS =
+  'aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground'
+
 /** The amount reminder, the cycle reminder and how the two work together. */
 export function ReminderModeFields(props: ReminderModeFieldsProps) {
   const { t } = useTranslation()
@@ -191,12 +197,17 @@ export function ReminderModeFields(props: ReminderModeFieldsProps) {
                         <ToggleGroupItem
                           key={labelKey}
                           value={String(index + 1)}
+                          className={REMINDER_DAY_ITEM_CLASS}
                         >
                           {t(labelKey)}
                         </ToggleGroupItem>
                       ))
                     : MONTH_DAYS.map((day) => (
-                        <ToggleGroupItem key={day} value={String(day)}>
+                        <ToggleGroupItem
+                          key={day}
+                          value={String(day)}
+                          className={REMINDER_DAY_ITEM_CLASS}
+                        >
                           {day}
                         </ToggleGroupItem>
                       ))}

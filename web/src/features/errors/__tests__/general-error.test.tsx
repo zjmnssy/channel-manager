@@ -26,6 +26,7 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { GeneralError } from '../general-error'
@@ -66,12 +67,28 @@ function createTestRouter(error: Error | { response: { status: number } }) {
     path: '/wallet',
     component: lazyRouteComponent(() => Promise.reject(error)),
   })
+  const consoleRoute = createRoute({
+    getParentRoute: () => root,
+    path: '/dashboard',
+    component: () => <p>Console page</p>,
+  })
   return createRouter({
-    routeTree: root.addChildren([home, broken]),
+    routeTree: root.addChildren([home, broken, consoleRoute]),
     history: createMemoryHistory({ initialEntries: ['/'] }),
     defaultPreload: 'intent',
   })
 }
+
+test('the console action on an error page opens the console', async () => {
+  const router = createTestRouter(new Error('Render failed'))
+  render(<RouterProvider router={router} />)
+  await screen.findByText('Current page')
+  await act(() => router.navigate({ to: '/wallet' }))
+
+  await userEvent.click(screen.getByRole('button', { name: 'Console' }))
+
+  expect(await screen.findByText('Console page')).toBeVisible()
+})
 
 test.each([
   Object.assign(

@@ -52,12 +52,15 @@ const bundle: AuthBundle = {
   },
 }
 
-function PrimaryLoginHarness(props: { result: LoginResult }) {
+function PrimaryLoginHarness(props: {
+  result: LoginResult
+  redirectTo?: string
+}) {
   const { handleLoginResult } = useAuthRedirect()
   return (
     <button
       type='button'
-      onClick={() => void handleLoginResult(props.result, '/pricing?view=grid')}
+      onClick={() => void handleLoginResult(props.result, props.redirectTo)}
     >
       Primary authentication succeeded
     </button>
@@ -66,7 +69,8 @@ function PrimaryLoginHarness(props: { result: LoginResult }) {
 
 function renderLoginVerification(
   hasChallenge = true,
-  primaryResult?: LoginResult
+  primaryResult?: LoginResult,
+  redirectTo?: string
 ) {
   useAuthStore.getState().auth.reset('complete')
   if (hasChallenge) {
@@ -99,9 +103,16 @@ function renderLoginVerification(
     }),
     createRoute({
       getParentRoute: () => root,
+      path: '/dashboard',
+      component: () => <div>Console destination</div>,
+    }),
+    createRoute({
+      getParentRoute: () => root,
       path: '/primary-login',
       component: () =>
-        primaryResult ? <PrimaryLoginHarness result={primaryResult} /> : null,
+        primaryResult ? (
+          <PrimaryLoginHarness result={primaryResult} redirectTo={redirectTo} />
+        ) : null,
     }),
   ]
   const router = createRouter({
@@ -160,10 +171,11 @@ it('routes a primary-authenticated challenge into shared verification without ap
 
 it('accepts a completed Passkey login without opening another verification dialog', async () => {
   const post = vi.spyOn(api, 'post')
-  const { router } = renderLoginVerification(false, {
-    ...bundle,
-    session: { ...bundle.session, login_method: 'passkey' },
-  })
+  const { router } = renderLoginVerification(
+    false,
+    { ...bundle, session: { ...bundle.session, login_method: 'passkey' } },
+    '/pricing?view=grid'
+  )
   const user = userEvent.setup()
   await user.click(
     await screen.findByRole('button', {
@@ -177,6 +189,25 @@ it('accepts a completed Passkey login without opening another verification dialo
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(post).not.toHaveBeenCalled()
 })
+
+it.each([
+  ['no return URL', undefined],
+  ['an external return URL', 'https://example.org/redirect'],
+])(
+  'opens the console after successful login with %s',
+  async (_, redirectTo) => {
+    const { router } = renderLoginVerification(false, bundle, redirectTo)
+    const user = userEvent.setup()
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Primary authentication succeeded',
+      })
+    )
+    expect(await screen.findByText('Console destination')).toBeVisible()
+    expect(router.state.location.pathname).toBe('/dashboard')
+    expect(useAuthStore.getState().auth.user?.id).toBe(bundle.user.id)
+  }
+)
 
 it('writes authentication only after verification and preserves the original destination', async () => {
   const pending = pendingLoginResponse()

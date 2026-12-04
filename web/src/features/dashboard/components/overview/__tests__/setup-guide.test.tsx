@@ -28,6 +28,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
@@ -175,6 +176,32 @@ describe('overview setup guide', () => {
       await screen.findByRole('button', { name: 'Setup guide' })
     ).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('Setup guide complete')).not.toBeInTheDocument()
+  })
+
+  it('omits the model plaza from the expanded and collapsed quick actions', async () => {
+    const user = userEvent.setup()
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'admin', role: ROLE.ADMIN })
+    await renderOverview()
+
+    const hideGuide = await screen.findByRole('button', {
+      name: 'Hide setup guide',
+    })
+    for (const name of [/^API Keys/, /^Channels/, /^Usage Logs/]) {
+      expect(screen.getByRole('button', { name })).toBeVisible()
+    }
+    expect(
+      screen.queryByRole('button', { name: /^Pricing/ })
+    ).not.toBeInTheDocument()
+
+    await user.click(hideGuide)
+    for (const name of ['API Keys', 'Channels', 'Usage Logs']) {
+      expect(screen.getByRole('button', { name })).toBeVisible()
+    }
+    expect(
+      screen.queryByRole('button', { name: 'Pricing' })
+    ).not.toBeInTheDocument()
   })
 
   it('keeps the existing progress banner when an incomplete guide is manually collapsed', async () => {

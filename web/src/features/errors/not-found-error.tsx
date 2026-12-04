@@ -38,8 +38,8 @@ export function NotFoundError() {
           <Button variant='outline' onClick={() => history.go(-1)}>
             {t('Go Back')}
           </Button>
-          <Button onClick={() => navigate({ to: '/' })}>
-            {t('Back to Home')}
+          <Button onClick={() => navigate({ to: '/dashboard' })}>
+            {t('Console')}
           </Button>
         </div>
       </div>

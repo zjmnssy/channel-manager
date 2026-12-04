@@ -17,18 +17,28 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook } from '@testing-library/react'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { render, renderHook, screen, within } from '@testing-library/react'
+import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { I18nextProvider } from 'react-i18next'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { PublicNavigation } from '@/components/layout/components/public-navigation'
+import { SystemBrand } from '@/components/layout/components/system-brand'
+import zhCN from '@/i18n/locales/zh.json'
 import { ROLE } from '@/lib/roles'
 import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { type AuthUser, useAuthStore } from '@/stores/auth-store'
 
 import { useTopNavLinks } from '../use-top-nav-links'
 
-// Every header module is enabled and open to visitors, so only the role
-// decides which links appear.
+// Saved settings can still enable every header module.
 const ALL_HEADER_NAV_MODULES = {
   home: true,
   console: true,
@@ -43,7 +53,7 @@ afterEach(() => {
 })
 
 function topNavHrefsFor(
-  user: AuthUser,
+  user: AuthUser | null,
   headerNavModules = ALL_HEADER_NAV_MODULES
 ) {
   useAuthStore.getState().auth.setUser(user)
@@ -64,7 +74,7 @@ function topNavHrefsFor(
   return result.current.map((link) => link.href)
 }
 
-describe('top navigation links by role', () => {
+describe('top navigation links', () => {
   it('offers a platform finance user only the console', () => {
     expect(
       topNavHrefsFor({
@@ -84,9 +94,70 @@ describe('top navigation links by role', () => {
     ).toEqual([])
   })
 
-  it('offers a common user every enabled header module', () => {
-    expect(
-      topNavHrefsFor({ id: 1, username: 'alice', role: ROLE.USER })
-    ).toEqual(['/', '/dashboard', '/pricing', '/rankings', '/docs', '/about'])
+  it.each([
+    ['ordinary user', ROLE.USER],
+    ['channel supplier', ROLE.CHANNEL_SUPPLIER],
+    ['administrator', ROLE.ADMIN],
+    ['super administrator', ROLE.SUPER_ADMIN],
+  ])(
+    'only offers console and docs to a %s when all modules are enabled',
+    (_, role) => {
+      expect(topNavHrefsFor({ id: 1, username: 'alice', role })).toEqual([
+        '/dashboard',
+        '/docs',
+      ])
+    }
+  )
+
+  it('only offers console and docs to guests when all modules are enabled', () => {
+    expect(topNavHrefsFor(null)).toEqual(['/dashboard', '/docs'])
+  })
+
+  it('renders the console link and hides the four entries in Simplified Chinese', async () => {
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const i18n = createInstance()
+    await i18n.init({ lng: 'zhCN', resources: { zhCN } })
+    const client = new QueryClient()
+    client.setQueryData(STATUS_QUERY_KEY, {
+      system_name: 'Test Gateway',
+      HeaderNavModules: JSON.stringify(ALL_HEADER_NAV_MODULES),
+    })
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <>
+            <header>
+              <SystemBrand variant='inline' />
+            </header>
+            <PublicNavigation />
+          </>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+
+    await router.load()
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+
+    const brand = within(await screen.findByRole('banner'))
+    expect(brand.getByRole('link', { name: '控制台' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    )
+    const nav = within(screen.getByRole('navigation'))
+    expect(nav.getByRole('link', { name: '控制台' })).toHaveAttribute(
+      'href',
+      '/dashboard'
+    )
+    expect(nav.getAllByRole('link').map((link) => link.textContent)).toEqual([
+      '控制台',
+      '文档',
+    ])
   })
 })

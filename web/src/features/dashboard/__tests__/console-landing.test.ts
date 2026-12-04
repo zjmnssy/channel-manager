@@ -16,11 +16,97 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { afterEach, describe, expect, it } from 'vitest'
+import { QueryClient } from '@tanstack/react-query'
+import { createMemoryHistory, createRouter } from '@tanstack/react-router'
+import { waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { getAffiliateCode } from '@/features/auth/lib/storage'
+import { api } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { Route as ConsoleEntryRoute } from '@/routes/_authenticated/dashboard/index'
+import { Route as SiteEntryRoute } from '@/routes/index'
+import { routeTree } from '@/routeTree.gen'
 import { type AuthUser, useAuthStore } from '@/stores/auth-store'
+
+describe('site entry route', () => {
+  const beforeLoad = SiteEntryRoute.options.beforeLoad as (context: {
+    location: { searchStr: string }
+    preload: boolean
+  }) => void
+
+  afterEach(() => {
+    localStorage.removeItem('aff')
+    useAuthStore.setState(useAuthStore.getInitialState(), true)
+  })
+
+  function createSiteRouter(initialEntry: string) {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { status: true } },
+    })
+    return createRouter({
+      routeTree,
+      context: { queryClient: new QueryClient() },
+      history: createMemoryHistory({ initialEntries: [initialEntry] }),
+    })
+  }
+
+  it('asks a guest to sign in for the console and preserves an old invite link', async () => {
+    useAuthStore.getState().auth.reset('complete')
+    const router = createSiteRouter(
+      '/?aff=invite-42&redirect=https://example.org'
+    )
+
+    await router.load()
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/sign-in'))
+    expect(router.state.location.search).toMatchObject({
+      redirect: '/dashboard',
+    })
+    expect(getAffiliateCode()).toBe('invite-42')
+  })
+
+  it('takes a signed-in ordinary user from the root path to usage logs', async () => {
+    const now = Math.floor(Date.now() / 1000)
+    useAuthStore.getState().auth.setBundle({
+      access_token: 'test-token',
+      token_type: 'Bearer',
+      access_expires_at: now + 600,
+      user: { id: 1, username: 'user', role: ROLE.USER },
+      session: {
+        sid: 'test-session',
+        current: true,
+        login_method: 'password',
+        ip: '',
+        user_agent: '',
+        created_at: now,
+        last_active_at: now,
+        expires_at: now + 3600,
+      },
+    })
+    const router = createSiteRouter('/')
+
+    await router.load()
+
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe('/usage-logs/common')
+    )
+  })
+
+  it('does not save the affiliate code when the link is only preloaded', () => {
+    expect(() =>
+      beforeLoad({
+        location: { searchStr: '?aff=invite-42' },
+        preload: true,
+      })
+    ).toThrow(
+      expect.objectContaining({
+        options: expect.objectContaining({ to: '/dashboard', replace: true }),
+      })
+    )
+    expect(getAffiliateCode()).toBe('')
+  })
+})
 
 // Every sign-in and every "Console" link opens /dashboard; Overview and
 // Dashboard are hidden from the menus, so the route picks the landing page.

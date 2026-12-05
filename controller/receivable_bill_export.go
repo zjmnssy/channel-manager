@@ -65,7 +65,7 @@ func ExportReceivableBills(c *gin.Context) {
 			cells[4] = model.ReceivableAmountAfterDiscount(bill.Quota, bill.QuotaPerUnit, bill.ReceivableDiscount).Round(6).InexactFloat64()
 		}
 		cells[5] = i18n.T(c, statusKeys[bill.Status])
-		if message := newReceivableBillView(bill, false).Error; message != nil {
+		if message := newReceivableBillView(bill, model.ReceivableBillSiteOption{}).Error; message != nil {
 			switch message.Key {
 			case "Site request failed: {{detail}}":
 				detail, _ := message.Params["detail"].(string)

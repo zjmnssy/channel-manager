@@ -120,10 +120,20 @@ func pullPayableSite(ctx context.Context, clock payableScanClock, pullID int) er
 		if err != nil {
 			return err
 		}
+		if site.IsDisabled() {
+			// 建任务时站点还没禁用、禁用时又没赶上改这一行（竞态）：不请求站点，用持有的租约直接记失败（同时释放租约）。
+			now := clock.now()
+			updates, err := model.PayablePullStopUpdates(model.ErrThirdPartySiteDisabled.Error(), now)
+			if err != nil {
+				return err
+			}
+			_, err = model.SavePayablePullAttempt(pullID, lease, nil, updates, now)
+			return err
+		}
 		if site.IsCommonUser() {
 			// 建任务之后才改成普通用户、站点编辑又没赶上改这一行：不请求站点，用持有的租约直接记失败（同时释放租约）。
 			now := clock.now()
-			updates, err := model.PayablePullNotAdminUpdates(now)
+			updates, err := model.PayablePullStopUpdates(model.MsgPayablePullSiteNotAdmin, now)
 			if err != nil {
 				return err
 			}

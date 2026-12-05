@@ -24,7 +24,7 @@ type ReceivableTrendQuery struct {
 	Date      int
 	StartDate int
 	EndDate   int
-	SiteIDs   []int // when empty, every live site and the deleted sites with data in range
+	SiteIDs   []int // when empty, every live site and the deleted sites with data in range; disabled sites are never shown
 }
 
 // ReceivableTrendSeries is one site's points; a nil amount has no successful data.
@@ -66,6 +66,7 @@ func (values *receivableTrendValues) set(siteID, point int, amount decimal.Decim
 // BuildReceivableBillTrend builds the trend at now. A point counts as missing when
 // it is due, its site is live and has data from that point on, and it shows nothing;
 // such a point is marked in its series' Missing as well as counted in MissingCount.
+// Disabled sites are never shown and do not count as missing.
 func BuildReceivableBillTrend(query ReceivableTrendQuery, now time.Time) (*ReceivableTrend, error) {
 	isDay := query.View == "day"
 	var first time.Time
@@ -120,9 +121,9 @@ func BuildReceivableBillTrend(query ReceivableTrendQuery, now time.Time) (*Recei
 	for _, option := range options {
 		siteOptions[option.Id] = option
 	}
-	var requested []int // the existing sites asked for; none when the default set applies
+	var requested []int // the existing, enabled sites asked for; none when the default set applies
 	for _, id := range query.SiteIDs {
-		if _, found := siteOptions[id]; found && !slices.Contains(requested, id) {
+		if option, found := siteOptions[id]; found && !option.Disabled && !slices.Contains(requested, id) {
 			requested = append(requested, id)
 		}
 	}
@@ -160,7 +161,7 @@ func BuildReceivableBillTrend(query ReceivableTrendQuery, now time.Time) (*Recei
 		siteIDs = requested
 	} else {
 		for _, option := range options {
-			if !option.Deleted || values.amounts[option.Id] != nil {
+			if !option.Disabled && (!option.Deleted || values.amounts[option.Id] != nil) {
 				siteIDs = append(siteIDs, option.Id)
 			}
 		}
@@ -228,7 +229,7 @@ func fillReceivableMonthValues(values *receivableTrendValues, query ReceivableTr
 		}
 		rangeEnd := starts[len(starts)-1].AddDate(0, 0, 1).Unix()
 		for siteID, option := range siteOptions {
-			if cover, hasHours := hourly[siteID]; !option.Deleted || hasHours && cover.FirstPeriod < rangeEnd {
+			if cover, hasHours := hourly[siteID]; !option.Disabled && (!option.Deleted || hasHours && cover.FirstPeriod < rangeEnd) {
 				candidates = append(candidates, siteID)
 			}
 		}

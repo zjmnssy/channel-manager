@@ -69,9 +69,11 @@ var auditRouteActions = map[string]string{
 	"DELETE /api/redemption/invalid": "redemption.delete_invalid",
 
 	// 第三方站点
-	"POST /api/third_party_site/":      "third_party_site.create",
-	"PUT /api/third_party_site/:id":    "third_party_site.update",
-	"DELETE /api/third_party_site/:id": "third_party_site.delete",
+	"POST /api/third_party_site/":            "third_party_site.create",
+	"PUT /api/third_party_site/:id":          "third_party_site.update",
+	"DELETE /api/third_party_site/:id":       "third_party_site.delete",
+	"POST /api/third_party_site/:id/disable": "third_party_site.disable",
+	"POST /api/third_party_site/:id/enable":  "third_party_site.enable",
 
 	// 渠道推送
 	"POST /api/push/channel/tasks":             "channel_push.task_create",

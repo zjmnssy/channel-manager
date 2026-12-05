@@ -86,6 +86,9 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 	if err != nil {
 		return internalError(err)
 	}
+	if site.IsDisabled() {
+		return common.NewMessage(model.ErrThirdPartySiteDisabled.Error())
+	}
 	if site.IsCommonUser() {
 		return common.NewMessage(model.ErrChannelPushSiteNotAdmin.Error())
 	}

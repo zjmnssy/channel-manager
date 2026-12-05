@@ -238,10 +238,12 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/redemption/:id":     accessTokenScopeRule("redemption:write"),
 
 	// router/api-router.go: /api/third_party_site
-	"GET /api/third_party_site/":       accessTokenSessionRule,
-	"POST /api/third_party_site/":      accessTokenSessionRule,
-	"PUT /api/third_party_site/:id":    accessTokenSessionRule,
-	"DELETE /api/third_party_site/:id": accessTokenSessionRule,
+	"GET /api/third_party_site/":             accessTokenSessionRule,
+	"POST /api/third_party_site/":            accessTokenSessionRule,
+	"PUT /api/third_party_site/:id":          accessTokenSessionRule,
+	"DELETE /api/third_party_site/:id":       accessTokenSessionRule,
+	"POST /api/third_party_site/:id/disable": accessTokenSessionRule,
+	"POST /api/third_party_site/:id/enable":  accessTokenSessionRule,
 
 	// router/api-router.go: /api/push/channel
 	"GET /api/push/channel/tasks":              accessTokenSessionRule,

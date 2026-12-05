@@ -38,9 +38,9 @@ vi.mock('sonner', () => ({
 }))
 
 const sites = [
-  { id: 2, name: 'Site A', deleted: false },
-  { id: 3, name: 'Site B', deleted: false },
-  { id: 9, name: 'Old site', deleted: true },
+  { id: 2, name: 'Site A', deleted: false, disabled: false },
+  { id: 3, name: 'Site B', deleted: false, disabled: true },
+  { id: 9, name: 'Old site', deleted: true, disabled: false },
 ]
 
 const robots = [
@@ -54,6 +54,7 @@ const stored: ReceivableBillReminder = {
   name: 'Monthly check',
   site_name: 'Site A',
   site_deleted: false,
+  site_disabled: false,
   amount_enabled: true,
   amount_threshold: '1000',
   cycle_enabled: true,
@@ -128,10 +129,26 @@ describe('ReminderFormDialog create', () => {
     await user.click(within(dialog).getByRole('combobox', { name: 'Site' }))
 
     expect(await screen.findByRole('option', { name: 'Site A' })).toBeVisible()
-    expect(screen.getByRole('option', { name: 'Site B' })).toBeVisible()
+    expect(
+      screen.getByRole('option', { name: 'Site B (disabled)' })
+    ).toBeVisible()
     expect(
       screen.queryByRole('option', { name: /Old site/ })
     ).not.toBeInTheDocument()
+  })
+
+  it('labels a disabled site and still offers it', async () => {
+    const user = userEvent.setup()
+    const dialog = await openDialog()
+
+    await user.click(within(dialog).getByRole('combobox', { name: 'Site' }))
+    await user.click(
+      await screen.findByRole('option', { name: 'Site B (disabled)' })
+    )
+
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Site' })
+    ).toHaveTextContent('Site B (disabled)')
   })
 
   it('creates an amount reminder for the chosen site and emails', async () => {
@@ -145,7 +162,9 @@ describe('ReminderFormDialog create', () => {
 
     await user.type(form.getByLabelText('Name'), ' Monthly check ')
     await user.click(form.getByRole('combobox', { name: 'Site' }))
-    await user.click(await screen.findByRole('option', { name: 'Site B' }))
+    await user.click(
+      await screen.findByRole('option', { name: 'Site B (disabled)' })
+    )
     await user.click(form.getByRole('checkbox', { name: 'Amount reminder' }))
     await user.type(
       form.getByLabelText('Total consumption exceeds (USD)'),

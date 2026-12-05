@@ -150,6 +150,10 @@ func GetChannelPushSiteGroups(c *gin.Context) {
 		respondChannelPushError(c, err)
 		return
 	}
+	if site.IsDisabled() {
+		respondChannelPushError(c, model.ErrThirdPartySiteDisabled)
+		return
+	}
 	if site.IsCommonUser() {
 		respondChannelPushError(c, model.ErrChannelPushSiteNotAdmin)
 		return
@@ -193,6 +197,10 @@ func respondChannelPushError(c *gin.Context, err error) {
 	}
 	if errors.Is(err, model.ErrChannelPushSiteNotAdmin) {
 		common.ApiErrorT(c, model.ErrChannelPushSiteNotAdmin.Error())
+		return
+	}
+	if errors.Is(err, model.ErrThirdPartySiteDisabled) {
+		common.ApiErrorT(c, model.ErrThirdPartySiteDisabled.Error())
 		return
 	}
 	common.ApiError(c, err)

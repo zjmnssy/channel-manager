@@ -19,6 +19,7 @@ type reminderView struct {
 	model.ReceivableBillReminder
 	SiteName        string   `json:"site_name"`
 	SiteDeleted     bool     `json:"site_deleted"`
+	SiteDisabled    bool     `json:"site_disabled"`
 	EmailRecipients []string `json:"email_recipients"`
 	WecomRobotIds   []int    `json:"wecom_robot_ids"`
 	CycleDays       []int    `json:"cycle_days"`
@@ -53,7 +54,7 @@ type reminderAmountProgress struct {
 func newReminderView(reminder *model.ReceivableBillReminder, sites map[int]model.ReceivableBillSiteOption, now time.Time) (reminderView, error) {
 	view := reminderView{ReceivableBillReminder: *reminder}
 	site := sites[reminder.SiteId]
-	view.SiteName, view.SiteDeleted = site.Name, site.Deleted
+	view.SiteName, view.SiteDeleted, view.SiteDisabled = site.Name, site.Deleted, site.Disabled
 	unreadable := func(column string, err error) {
 		common.SysError(common.LogText("bill reminder #%d has an unreadable %s column, it is shown empty: %v", reminder.Id, column, err))
 	}

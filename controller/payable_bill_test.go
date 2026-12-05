@@ -1071,6 +1071,88 @@ func TestPayableBillRoleChangeDuringPull(t *testing.T) {
 	assert.Zero(t, payableUsageCount(t, db, pull.Id)) // 编辑已把进度改成失败（保存只写未完成的进度），这次请求的结果没写回
 }
 
+// 禁用：最新任务里未完成的进度立即失败；之后建的任务不带它；建任务与禁用竞态留下的进度由扫描记失败。
+// 启用：最新任务里失败的进度重开，禁用期间的用量合并计入这一次拉取。
+func TestPayableBillDisabledSite(t *testing.T) {
+	db := setupPayableBillTest(t)
+	fake := newFakeChannelSite(t, fakeChannel{ID: 1, UsedQuota: 100})
+	site := receivableSeedSite(t, db, "pb-disabled", fake.server.URL, 1)
+	const day1, day = int64(1795363800), int64(86400) // 北京 11-23 00:10 拉账单日期 20261122，之后每天 00:10
+	const disabledKey = "The site is disabled"
+
+	assert.Equal(t, []int{1}, payableScan(fake, day1)) // 11-22：首次同步，累计 100 作基线
+	fake.update(func() { fake.intercept = func(int) (int, string) { return http.StatusBadGateway, "" } })
+	assert.Equal(t, []int{1}, payableScan(fake, day1+day))
+	require.Equal(t, model.PayablePullRetrying, payablePullOf(t, db, 20261123, site.Id).Status)
+
+	_, err := model.DisableThirdPartySite(site.Id, time.Unix(day1+day+60, 0))
+	require.NoError(t, err)
+	pull := payablePullOf(t, db, 20261123, site.Id)
+	assert.Equal(t, model.PayablePullFailed, pull.Status)
+	assert.Equal(t, disabledKey, receivableLastError(t, pull.LastError).Key)
+	assert.Zero(t, pull.LeaseUntil)
+	assert.Zero(t, pull.NextRetryAt)
+	assert.NotZero(t, pull.FinishedTime)
+	assert.Equal(t, model.PayableTaskPartialFailed, payableTaskOf(t, db, 20261123).Status)
+
+	// 禁用期间编辑站点：失败的进度不重开
+	_, err = model.UpdateThirdPartySite(site.Id, model.ThirdPartySiteInput{Name: site.Name, Type: model.ThirdPartySiteTypeNewAPI,
+		BaseURL: site.BaseURL, RemoteUserID: site.RemoteUserID, ReceivableDiscount: site.ReceivableDiscount})
+	require.NoError(t, err)
+	assert.Equal(t, model.PayablePullFailed, payablePullOf(t, db, 20261123, site.Id).Status)
+
+	// 11-25 00:10 建 11-24 的任务：不带禁用站点，站点不收到请求
+	assert.Empty(t, payableScan(fake, day1+2*day))
+	assert.Equal(t, 0, payableTaskOf(t, db, 20261124).SiteTotal)
+
+	// 兜底：建任务时站点还没禁用（用禁用前读到的 site 建 11-25 的任务），最新任务里就有它的 pending 进度
+	// → 扫描直接记失败，不请求站点
+	created, err := model.CreatePayablePullTask(20261125, []*model.ThirdPartySite{site}, day1+3*day)
+	require.NoError(t, err)
+	require.True(t, created)
+	assert.Empty(t, payableScan(fake, day1+3*day))
+	assert.Equal(t, disabledKey, receivableLastError(t, payablePullOf(t, db, 20261125, site.Id).LastError).Key)
+
+	// 启用：最新任务（11-25）里失败的进度改为重试中；拉到累计 400，增量从 11-22 的基线算起，合并计入 11-25
+	fake.update(func() {
+		fake.intercept = nil
+		fake.channels = []fakeChannel{{ID: 1, UsedQuota: 400}}
+	})
+	_, err = model.EnableThirdPartySite(site.Id, 20261123, time.Unix(day1+3*day+600, 0))
+	require.NoError(t, err)
+	assert.Equal(t, model.PayablePullRetrying, payablePullOf(t, db, 20261125, site.Id).Status)
+	assert.Equal(t, []int{1}, payableScan(fake, day1+3*day+1200))
+	assert.Equal(t, model.PayablePullSuccess, payablePullOf(t, db, 20261125, site.Id).Status)
+	assert.Equal(t, map[int]string{1: model.PayableDeltaNormal + " 300"}, payableDeltas(t, db, 20261125))
+}
+
+// 禁用期间改了地址：启用后按新地址从第 1 页重拉，基线只认新地址的完整拉取。
+func TestPayableBillBaseURLChangedWhileDisabled(t *testing.T) {
+	db := setupPayableBillTest(t)
+	oldFake := newFakeChannelSite(t, fakeChannel{ID: 1, UsedQuota: 100})
+	newFake := newFakeChannelSite(t, fakeChannel{ID: 1, UsedQuota: 500})
+	site := receivableSeedSite(t, db, "pb-disabled-move", oldFake.server.URL, 1)
+	const day1, day = int64(1795363800), int64(86400)
+
+	assert.Equal(t, []int{1}, payableScan(oldFake, day1))
+	oldFake.update(func() { oldFake.intercept = func(int) (int, string) { return http.StatusBadGateway, "" } })
+	assert.Equal(t, []int{1}, payableScan(oldFake, day1+day))
+	_, err := model.DisableThirdPartySite(site.Id, time.Unix(day1+day+60, 0))
+	require.NoError(t, err)
+	_, err = model.UpdateThirdPartySite(site.Id, model.ThirdPartySiteInput{Name: site.Name, Type: model.ThirdPartySiteTypeNewAPI,
+		BaseURL: newFake.server.URL, RemoteUserID: site.RemoteUserID, ReceivableDiscount: site.ReceivableDiscount})
+	require.NoError(t, err)
+	_, err = model.EnableThirdPartySite(site.Id, 20261123, time.Unix(day1+day+600, 0))
+	require.NoError(t, err)
+
+	assert.Equal(t, []int{1}, payableScan(newFake, day1+day+1200))
+	assert.Equal(t, []int{1, 1}, oldFake.requested()) // 旧地址只收到禁用前的两次请求
+	pull := payablePullOf(t, db, 20261123, site.Id)
+	assert.Equal(t, model.PayablePullSuccess, pull.Status)
+	assert.Equal(t, newFake.server.URL, pull.SiteBaseURL)
+	assert.Equal(t, map[int]string{1: model.PayableDeltaFirstSync + " nil"}, payableDeltas(t, db, 20261123))
+}
+
 // 扫描写库的时刻是传入的 now 加上扫描开始以来经过的时间：一次扫描可能持续数分钟，
 // 租约从认领的时刻起算，重试时间从请求实际结束的时刻起算，完成时间是实际结束的时刻。
 func TestPayableBillScanTimesIncludeElapsedTime(t *testing.T) {

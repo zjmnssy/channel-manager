@@ -707,6 +707,18 @@ it.each([
     'Deleted a third-party site',
   ],
   [
+    'third_party_site.disable',
+    'POST',
+    '/api/third_party_site/:id/disable',
+    'Disabled a third-party site',
+  ],
+  [
+    'third_party_site.enable',
+    'POST',
+    '/api/third_party_site/:id/enable',
+    'Enabled a third-party site',
+  ],
+  [
     'channel_push.task_create',
     'POST',
     '/api/push/channel/tasks',

@@ -33,6 +33,7 @@ import { formatTimestampToDate } from '@/lib/format'
 
 import { BILL_STATUS_DISPLAY } from '../constants'
 import { formatBillDate } from '../lib/bill-date'
+import { siteDisplayName } from '../lib/site-name'
 import type { ReceivableBill } from '../types'
 import { ResyncBillButton } from './resync-bill-button'
 
@@ -55,11 +56,10 @@ export function useDailyBillsColumns(): ColumnDef<ReceivableBill>[] {
         meta: { mobileTitle: true },
         cell: ({ row }) => (
           <TruncatedText
-            text={
-              row.original.site_deleted
-                ? t('{{name}} (deleted)', { name: row.original.site_name })
-                : row.original.site_name
-            }
+            text={siteDisplayName(t, row.original.site_name, {
+              deleted: row.original.site_deleted,
+              disabled: row.original.site_disabled,
+            })}
             maxWidth='max-w-[200px]'
           />
         ),

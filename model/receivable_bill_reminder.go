@@ -477,6 +477,26 @@ func UpdateReceivableBillReminder(id int, input ReceivableBillReminderInput, now
 	return updated, nil
 }
 
+// restartReceivableBillReminderCursors returns the cursor columns a reminder starts over with
+// when it is turned on again: the amount total starts from the hour of now, AmountSentInCycle is
+// cleared, and when the cycle reminder is on CycleEnd is the latest boundary at or before now, or
+// stays where it is when that is later, so the next cycle notice never goes back over days
+// already sent.
+func restartReceivableBillReminderCursors(reminder *ReceivableBillReminder, now time.Time) (map[string]any, error) {
+	changes := map[string]any{
+		"AmountFromHour":    now.Truncate(time.Hour).Unix(),
+		"AmountSentInCycle": false,
+	}
+	if reminder.CycleEnabled {
+		boundary, err := reminderCycleEndAt(reminder, now)
+		if err != nil {
+			return nil, err
+		}
+		changes["CycleEnd"] = max(boundary, reminder.CycleEnd)
+	}
+	return changes, nil
+}
+
 // SetReceivableBillReminderEnabled switches a reminder on or off and returns it. Turning a
 // disabled reminder on restarts its cursors like a new reminder, skipping what it would have
 // sent while it was off: AmountFromHour is the hour of now, AmountSentInCycle is cleared, and
@@ -495,15 +515,11 @@ func SetReceivableBillReminderEnabled(id int, enabled bool, now time.Time) (*Rec
 		}
 		changes := map[string]any{"Enabled": enabled, "UpdatedTime": common.GetTimestamp()}
 		if enabled && !current.Enabled {
-			changes["AmountFromHour"] = now.Truncate(time.Hour).Unix()
-			changes["AmountSentInCycle"] = false
-			if current.CycleEnabled {
-				boundary, err := reminderCycleEndAt(&current, now)
-				if err != nil {
-					return err
-				}
-				changes["CycleEnd"] = max(boundary, current.CycleEnd)
+			cursors, err := restartReceivableBillReminderCursors(&current, now)
+			if err != nil {
+				return err
 			}
+			maps.Copy(changes, cursors)
 		}
 		if err := tx.Model(&current).Updates(changes).Error; err != nil {
 			return err
@@ -515,6 +531,26 @@ func SetReceivableBillReminderEnabled(id int, enabled bool, now time.Time) (*Rec
 		return nil, err
 	}
 	return updated, nil
+}
+
+// restartReceivableBillRemindersOfSite restarts the cursors of every enabled reminder of a site,
+// as turning each of them off and on again would, and leaves the disabled ones alone. The
+// reminders are not edited by this, so their updated time stays as it is.
+func restartReceivableBillRemindersOfSite(tx *gorm.DB, siteID int, now time.Time) error {
+	var reminders []*ReceivableBillReminder
+	if err := lockForUpdate(tx).Where("site_id = ? AND enabled = ?", siteID, true).Order("id").Find(&reminders).Error; err != nil {
+		return err
+	}
+	for _, reminder := range reminders {
+		changes, err := restartReceivableBillReminderCursors(reminder, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(reminder).Updates(changes).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReminderLeaseSeconds is how long claiming a reminder for sending holds it. It has to cover

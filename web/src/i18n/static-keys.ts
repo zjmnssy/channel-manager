@@ -937,6 +937,8 @@ export const STATIC_I18N_KEYS = [
   'Site created successfully',
   'Site updated successfully',
   'Site deleted successfully',
+  'Site disabled successfully',
+  'Site enabled successfully',
   'A site with this name already exists',
   'Site does not exist',
   // Channel push category labels (detail tabs and list summary).

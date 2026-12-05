@@ -335,6 +335,8 @@ func SetApiRouter(router *gin.Engine) {
 			thirdPartySiteRoute.POST("/", controller.CreateThirdPartySite)
 			thirdPartySiteRoute.PUT("/:id", controller.UpdateThirdPartySite)
 			thirdPartySiteRoute.DELETE("/:id", controller.DeleteThirdPartySite)
+			thirdPartySiteRoute.POST("/:id/disable", controller.DisableThirdPartySite)
+			thirdPartySiteRoute.POST("/:id/enable", controller.EnableThirdPartySite)
 		}
 		channelPushRoute := apiRouter.Group("/push/channel")
 		channelPushRoute.Use(middleware.AdminAuth())

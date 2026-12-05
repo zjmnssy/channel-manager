@@ -56,3 +56,20 @@ export async function deleteThirdPartySite(
   const res = await api.delete(`/api/third_party_site/${id}`)
   return res.data
 }
+
+export async function disableThirdPartySite(
+  id: number
+): Promise<ApiResponse<ThirdPartySite>> {
+  const res = await api.post(`/api/third_party_site/${id}/disable`)
+  return res.data
+}
+
+export async function enableThirdPartySite(
+  id: number,
+  recoverFromDate: number
+): Promise<ApiResponse<ThirdPartySite>> {
+  const res = await api.post(`/api/third_party_site/${id}/enable`, {
+    recover_from_date: recoverFromDate,
+  })
+  return res.data
+}

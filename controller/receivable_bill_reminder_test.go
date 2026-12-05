@@ -671,6 +671,45 @@ func TestReminderEnableResetsCursors(t *testing.T) {
 	assert.ErrorIs(t, err, model.ErrReceivableBillReminderNotFound)
 }
 
+// 禁用站点的提醒不发；列表标出站点已禁用；启用站点时，已开启的提醒按"重新开启"的做法从现在起算，
+// 关闭的提醒不动；禁用前累计的金额和错过的周期都不会在启用后触发。
+func TestReminderDisabledSite(t *testing.T) {
+	db, site, sentEmails := setupReminderScanTest(t)
+	now := reminderTime(12, 1, 10, 30)                             // 周期通知 9 点后才发；这一刻金额与周期都已满足，不跳过就会发
+	addReminderHours(t, db, site.Id, reminderTime(12, 1, 0, 0), 7) // 12-01 00:00–06:00，共 $7，阈值 7
+	active := createScanReminder(t, db, bothReminderInput(site.Id, model.ReminderModeConcurrent), now, map[string]any{
+		"cycle_end": reminderTime(11, 23, 0, 0).Unix(), "amount_from_hour": reminderTime(12, 1, 0, 0).Unix(),
+		"amount_sent_in_cycle": true})
+	staleFrom := reminderTime(11, 20, 8, 0).Unix()
+	paused := createScanReminder(t, db, validReminderInput(site.Id), now, map[string]any{"enabled": false, "amount_from_hour": staleFrom})
+	_, err := model.DisableThirdPartySite(site.Id, now)
+	require.NoError(t, err)
+
+	service.RunReceivableBillReminderScan(context.Background(), now)
+	assert.Empty(t, sentEmails())
+	assert.Empty(t, storedReminder(t, db, active.Id).LastNotifyKind)
+
+	list, raw := reminderCall[[]reminderView](t, http.MethodGet, "/api/receivable_bill/reminders", "", 0, GetReceivableBillReminders)
+	require.True(t, list.Success, raw)
+	require.Len(t, list.Data, 2)
+	for _, view := range list.Data {
+		assert.True(t, view.SiteDisabled)
+		assert.False(t, view.SiteDeleted)
+	}
+
+	enabledAt := reminderTime(12, 3, 15, 20)
+	_, err = model.EnableThirdPartySite(site.Id, 20261201, enabledAt)
+	require.NoError(t, err)
+	got := storedReminder(t, db, active.Id)
+	assert.Equal(t, reminderTime(12, 3, 15, 0).Unix(), got.AmountFromHour)
+	assert.Equal(t, reminderTime(11, 30, 0, 0).Unix(), got.CycleEnd)
+	assert.False(t, got.AmountSentInCycle)
+	assert.Equal(t, staleFrom, storedReminder(t, db, paused.Id).AmountFromHour)
+
+	service.RunReceivableBillReminderScan(context.Background(), enabledAt)
+	assert.Empty(t, sentEmails())
+}
+
 // TestReminderCycleEndNeverMovesBack covers the two saves that start the cycle cursor over,
 // enabling the reminder again and turning its cycle reminder on again: they skip the reminder
 // days that passed meanwhile, but never go back before the boundary handled last, which would

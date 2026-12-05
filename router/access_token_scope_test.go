@@ -202,7 +202,8 @@ func TestAccessTokenVerificationScopesAreAllListed(t *testing.T) {
 }
 
 func TestThirdPartySiteRoutesRequireDashboardSession(t *testing.T) {
-	for _, key := range []string{"GET /api/third_party_site/", "POST /api/third_party_site/", "PUT /api/third_party_site/:id", "DELETE /api/third_party_site/:id"} {
+	for _, key := range []string{"GET /api/third_party_site/", "POST /api/third_party_site/", "PUT /api/third_party_site/:id", "DELETE /api/third_party_site/:id",
+		"POST /api/third_party_site/:id/disable", "POST /api/third_party_site/:id/enable"} {
 		rule, ok := middleware.AccessTokenRouteRule(key)
 		require.True(t, ok, key)
 		assert.Equal(t, "session", rule.Kind(), key)

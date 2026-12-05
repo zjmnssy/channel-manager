@@ -40,6 +40,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestampToDate } from '@/lib/format'
 import { getServerErrorMessage } from '@/lib/server-error-message'
 
+import { siteDisplayName } from '../../lib/site-name'
 import {
   COMBINE_MODE_LABEL_KEYS,
   NOTIFY_KIND_LABEL_KEYS,
@@ -196,11 +197,10 @@ export function RemindersTable(props: RemindersTableProps) {
             header: t('Site'),
             cell: (reminder) => (
               <TruncatedText
-                text={
-                  reminder.site_deleted
-                    ? t('{{name}} (deleted)', { name: reminder.site_name })
-                    : reminder.site_name
-                }
+                text={siteDisplayName(t, reminder.site_name, {
+                  deleted: reminder.site_deleted,
+                  disabled: reminder.site_disabled,
+                })}
                 maxWidth='max-w-[200px]'
               />
             ),

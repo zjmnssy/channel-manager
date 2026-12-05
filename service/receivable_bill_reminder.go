@@ -80,7 +80,7 @@ func StartReceivableBillReminderScheduler() {
 
 // RunReceivableBillReminderScan makes one scan at now and returns once every reminder it
 // claimed has been sent, at most reminderMaxConcurrent of them at a time. A disabled
-// reminder, and one whose site has been deleted, is left alone.
+// reminder, and one whose site is disabled or has been deleted, is left alone.
 //
 // What the scan reads at its start only picks the reminders worth claiming: a reminder may
 // wait minutes for a free slot, so the one it claims is judged again as it is by then.
@@ -110,7 +110,7 @@ func RunReceivableBillReminderScan(ctx context.Context, now time.Time) {
 	slots := make(chan struct{}, reminderMaxConcurrent)
 	for _, reminder := range reminders {
 		site, known := sites[reminder.SiteId]
-		if !reminder.Enabled || !known || site.Deleted {
+		if !reminder.Enabled || !known || site.Deleted || site.Disabled {
 			continue
 		}
 		plan, err := planReminder(reminder, now)

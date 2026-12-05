@@ -53,6 +53,7 @@ const row: ThirdPartySite = {
   remote_user_id: 7,
   receivable_discount: 0.85,
   bill_start_date: 20261101,
+  disabled_at: 0,
   created_time: 1,
   updated_time: 1,
 }

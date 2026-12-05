@@ -31,4 +31,6 @@ export const SUCCESS_MESSAGES = {
   SITE_CREATED: 'Site created successfully',
   SITE_UPDATED: 'Site updated successfully',
   SITE_DELETED: 'Site deleted successfully',
+  SITE_DISABLED: 'Site disabled successfully',
+  SITE_ENABLED: 'Site enabled successfully',
 } as const

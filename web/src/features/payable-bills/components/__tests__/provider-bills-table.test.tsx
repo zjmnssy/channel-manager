@@ -125,7 +125,7 @@ async function renderBills(
   vi.mocked(billApi.getPayableBillOptions).mockResolvedValue({
     success: true,
     data: {
-      sites: [{ id: 3, name: 'Site A', deleted: false }],
+      sites: [{ id: 3, name: 'Site A', deleted: false, disabled: false }],
       providers: [
         { id: 5, username: 'alice', disabled: false, payable_discount: 0.8 },
       ],

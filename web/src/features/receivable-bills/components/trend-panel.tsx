@@ -73,7 +73,7 @@ export function TrendPanel() {
   })
   const trend = trendQuery.data?.data
 
-  const sites = useReceivableBillSiteOptions()
+  const sites = useReceivableBillSiteOptions({ excludeDisabled: true })
 
   const updateSearch = (patch: Record<string, unknown>) =>
     void navigate({ search: (prev) => ({ ...prev, ...patch }) })

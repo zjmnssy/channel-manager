@@ -64,6 +64,7 @@ function reminder(
     name: 'r',
     site_name: 'A',
     site_deleted: false,
+    site_disabled: false,
     amount_enabled: true,
     amount_threshold: '1000',
     cycle_enabled: false,

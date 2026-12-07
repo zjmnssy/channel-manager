@@ -23,21 +23,28 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { listReceivableBillSites } from '../api'
 import { RECEIVABLE_BILL_QUERY_KEYS } from '../constants'
+import { siteDisplayName } from '../lib/site-name'
 
-/** Sites for the filters: `sites` keeps plain names, `options` adds "(deleted)". */
-export function useReceivableBillSiteOptions() {
+/**
+ * Sites for the filters: `sites` keeps plain names, `options` marks a deleted
+ * or disabled site. Pass `excludeDisabled` where a disabled site has nothing
+ * to show, such as the trend chart.
+ */
+export function useReceivableBillSiteOptions(
+  params: { excludeDisabled?: boolean } = {}
+) {
   const { t } = useTranslation()
   const query = useQuery({
     queryKey: RECEIVABLE_BILL_QUERY_KEYS.sites,
     queryFn: async () =>
       requireServerSuccess(await listReceivableBillSites()).data ?? [],
   })
-  const sites = query.data ?? []
+  const sites = (query.data ?? []).filter(
+    (site) => !params.excludeDisabled || !site.disabled
+  )
   const options = sites.map((site) => ({
     value: String(site.id),
-    label: site.deleted
-      ? t('{{name}} (deleted)', { name: site.name })
-      : site.name,
+    label: siteDisplayName(t, site.name, site),
   }))
   return { sites, options }
 }

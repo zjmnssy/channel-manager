@@ -41,17 +41,20 @@ type ReceivableBillSiteOption struct {
 	Id      int    `json:"id"`
 	Name    string `json:"name"`
 	Deleted bool   `json:"deleted"`
+	// Disabled 表示站点未删除且已禁用。
+	Disabled bool `json:"disabled"`
 }
 
 // ListReceivableBillSiteOptions 返回包括已删除在内的所有站点，在线站点在前，再按 id 升序。
 func ListReceivableBillSiteOptions() ([]ReceivableBillSiteOption, error) {
 	var sites []ThirdPartySite
-	if err := DB.Unscoped().Select("id", "name", "deleted_at").Order("id").Find(&sites).Error; err != nil {
+	if err := DB.Unscoped().Select("id", "name", "deleted_at", "disabled_at").Order("id").Find(&sites).Error; err != nil {
 		return nil, err
 	}
 	options := make([]ReceivableBillSiteOption, len(sites))
 	for i, site := range sites {
-		options[i] = ReceivableBillSiteOption{Id: site.Id, Name: site.Name, Deleted: site.DeletedAt.Valid}
+		options[i] = ReceivableBillSiteOption{Id: site.Id, Name: site.Name, Deleted: site.DeletedAt.Valid,
+			Disabled: !site.DeletedAt.Valid && site.DisabledAt != 0}
 	}
 	slices.SortStableFunc(options, func(a, b ReceivableBillSiteOption) int {
 		switch {

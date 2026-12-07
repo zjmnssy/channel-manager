@@ -63,8 +63,10 @@ var (
 func ListDueChannelPushTasks(now int64, limit int) ([]ChannelPushTask, error) {
 	var tasks []ChannelPushTask
 	// Tasks of common-user sites are paused and resume once the site is an admin again.
+	// 禁用站点的任务暂停，启用后恢复。
 	err := DB.Where("enabled = ? AND next_run_at > ? AND next_run_at <= ? AND site_id IN (?)",
-		true, 0, now, DB.Model(&ThirdPartySite{}).Select("id").Where("remote_user_role <> ?", ThirdPartySiteRoleCommon)).
+		true, 0, now, DB.Model(&ThirdPartySite{}).Select("id").
+			Where("remote_user_role <> ? AND disabled_at = ?", ThirdPartySiteRoleCommon, 0)).
 		Order("next_run_at asc").Order("id asc").Limit(limit).Find(&tasks).Error
 	return tasks, err
 }

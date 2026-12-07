@@ -99,7 +99,10 @@ async function renderPanel(data: ReceivableTrend = trend()) {
   })
   vi.mocked(billApi.listReceivableBillSites).mockResolvedValue({
     success: true,
-    data: [{ id: 1, name: 'Site A', deleted: false }],
+    data: [
+      { id: 1, name: 'Site A', deleted: false, disabled: false },
+      { id: 2, name: 'Site B', deleted: false, disabled: true },
+    ],
   })
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {}, initAsync: false })
@@ -326,6 +329,21 @@ describe('TrendPanel', () => {
 
     await waitFor(() => expect(chart).toHaveBeenCalled())
     expect(lastValues()[0].site).toBe('Old (deleted)')
+  })
+
+  it('does not offer disabled sites in the site filter', async () => {
+    await renderPanel()
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: /Site Name/ })
+    )
+
+    expect(
+      await screen.findByRole('option', { name: 'Site A' })
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: /Site B/ })
+    ).not.toBeInTheDocument()
   })
 
   it('shows how many points have no data', async () => {

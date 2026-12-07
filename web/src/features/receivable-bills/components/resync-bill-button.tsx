@@ -85,6 +85,19 @@ export function ResyncBillButton(props: ResyncBillButtonProps) {
     )
   }
 
+  if (props.bill.site_disabled) {
+    return (
+      <Tooltip>
+        <TooltipTrigger render={<span className='inline-flex' />}>
+          <Button variant='ghost' size='sm' disabled>
+            {t('Resync')}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{t('The site is disabled')}</TooltipContent>
+      </Tooltip>
+    )
+  }
+
   return (
     <>
       <Button

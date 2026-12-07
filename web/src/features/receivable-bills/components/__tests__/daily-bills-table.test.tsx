@@ -62,6 +62,7 @@ const baseBill: ReceivableBill = {
   receivable_amount: '98.765430',
   error: null,
   site_deleted: false,
+  site_disabled: false,
 }
 
 const clients: QueryClient[] = []
@@ -77,8 +78,8 @@ async function renderBills(
   vi.mocked(billApi.listReceivableBillSites).mockResolvedValue({
     success: true,
     data: [
-      { id: 1, name: 'Site A', deleted: false },
-      { id: 2, name: 'Site B', deleted: true },
+      { id: 1, name: 'Site A', deleted: false, disabled: false },
+      { id: 2, name: 'Site B', deleted: true, disabled: false },
     ],
   })
   const i18n = createInstance()
@@ -269,6 +270,12 @@ describe('DailyBillsTable', () => {
     await user.click(await screen.findByRole('button', { name: /Site/ }))
 
     expect(await screen.findByText('Site B (deleted)')).toBeInTheDocument()
+  })
+
+  it('labels a bill of a disabled site', async () => {
+    await renderBills([{ ...baseBill, site_disabled: true }])
+
+    expect(await screen.findByText('Site A (disabled)')).toBeInTheDocument()
   })
 })
 

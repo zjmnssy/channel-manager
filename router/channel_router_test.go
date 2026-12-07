@@ -174,6 +174,8 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		{method: http.MethodPost, path: "/api/third_party_site/", supplierStatus: http.StatusForbidden},
 		{method: http.MethodPut, path: "/api/third_party_site/1", supplierStatus: http.StatusForbidden},
 		{method: http.MethodDelete, path: "/api/third_party_site/1", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/third_party_site/1/disable", supplierStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/third_party_site/1/enable", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/push/channel/tasks", supplierStatus: http.StatusForbidden},
 		{method: http.MethodPost, path: "/api/push/channel/tasks", supplierStatus: http.StatusForbidden},
 		{method: http.MethodPut, path: "/api/push/channel/tasks/1", supplierStatus: http.StatusForbidden},
@@ -236,6 +238,8 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		"POST /api/third_party_site/":             true,
 		"PUT /api/third_party_site/1":             true,
 		"DELETE /api/third_party_site/1":          true,
+		"POST /api/third_party_site/1/disable":    true,
+		"POST /api/third_party_site/1/enable":     true,
 		"GET /api/push/channel/tasks":             true,
 		"POST /api/push/channel/tasks":            true,
 		"PUT /api/push/channel/tasks/1":           true,
@@ -351,7 +355,8 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 	var actions []string
 	require.NoError(t, db.Model(&model.AuditLog{}).Where("action LIKE ?", "third_party_site.%").Order("id").Pluck("action", &actions).Error)
 	assert.Equal(t, []string{"third_party_site.create", "third_party_site.create", "third_party_site.update",
-		"third_party_site.update", "third_party_site.delete", "third_party_site.delete"}, actions)
+		"third_party_site.update", "third_party_site.delete", "third_party_site.delete", "third_party_site.disable", "third_party_site.disable",
+		"third_party_site.enable", "third_party_site.enable"}, actions)
 	actions = nil
 	require.NoError(t, db.Model(&model.AuditLog{}).Where("action LIKE ?", "channel_push.%").Order("id").Pluck("action", &actions).Error)
 	assert.Equal(t, []string{"channel_push.task_create", "channel_push.task_create", "channel_push.task_update",

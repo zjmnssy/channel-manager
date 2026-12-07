@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
+import { siteDisplayName } from '@/features/receivable-bills/lib/site-name'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPayableBillOptions } from '../api'
@@ -46,9 +47,7 @@ export function usePayableBillOptions(options: { enabled?: boolean } = {}) {
   const providers = query.data?.providers ?? []
   const siteOptions = sites.map((site) => ({
     value: String(site.id),
-    label: site.deleted
-      ? t('{{name}} (deleted)', { name: site.name })
-      : site.name,
+    label: siteDisplayName(t, site.name, site),
   }))
   const providerOptions = [
     { value: UNKNOWN_PROVIDER_VALUE, label: t('Unknown provider') },

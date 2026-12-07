@@ -63,6 +63,7 @@ func setupThirdPartySiteTest(t *testing.T) *gorm.DB {
 	// Editing and deleting a site also update its receivable bill rows in the same transaction,
 	// and writing a daily bill as success settles its whole-site provider in the same transaction.
 	require.NoError(t, database.AutoMigrate(&model.ThirdPartySite{}, &model.ReceivableBill{}, &model.ReceivableBillHour{},
+		&model.ReceivableBillReminder{},
 		&model.PayablePullTask{}, &model.PayablePullSite{}, &model.PayableChannelUsage{}, &model.PayableProviderOverride{},
 		&model.PayableSettlementMethod{}, &model.PayableUsageSettlement{}))
 	clearSites := func() {
@@ -517,4 +518,97 @@ func TestThirdPartySiteDelete(t *testing.T) {
 		assert.False(t, r.Success)
 		assert.Equal(t, "Invalid ID", r.MessageKey)
 	}
+}
+
+// 禁用、启用接口：状态变化、重复操作、恢复日期校验、站点不存在。
+func TestThirdPartySiteDisableEnable(t *testing.T) {
+	db := setupThirdPartySiteTest(t)
+	beijingNow := time.Now().In(model.ReceivableBillLocation)
+	startDate := model.ReceivableBillDate(beijingNow.AddDate(0, 0, -10))
+	raw, created := thirdPartySiteCall[model.ThirdPartySite](t, http.MethodPost, "/api/third_party_site/",
+		thirdPartySiteBody(t, map[string]any{"bill_start_date": startDate}), nil, CreateThirdPartySite)
+	require.True(t, created.Success, raw)
+	handlers := map[string]gin.HandlerFunc{"disable": DisableThirdPartySite, "enable": EnableThirdPartySite}
+	call := func(id int, action, body string) (string, thirdPartySiteResult[model.ThirdPartySite]) {
+		return thirdPartySiteCall[model.ThirdPartySite](t, http.MethodPost, fmt.Sprintf("/api/third_party_site/%d/%s", id, action),
+			body, gin.Params{{Key: "id", Value: strconv.Itoa(id)}}, handlers[action])
+	}
+	storedDisabledAt := func() int64 {
+		var site model.ThirdPartySite
+		require.NoError(t, db.First(&site, created.Data.Id).Error)
+		return site.DisabledAt
+	}
+	dateBody := func(date int) string { return fmt.Sprintf(`{"recover_from_date":%d}`, date) }
+
+	raw, disabled := call(created.Data.Id, "disable", "")
+	require.True(t, disabled.Success, raw)
+	assert.NotZero(t, disabled.Data.DisabledAt)
+	assert.Equal(t, disabled.Data.DisabledAt, storedDisabledAt())
+	assert.NotContains(t, raw, "remote-access-token")
+
+	// 重复禁用：成功，首次的禁用时间不变
+	require.NoError(t, db.Model(&model.ThirdPartySite{}).Where("id = ?", created.Data.Id).Update("disabled_at", 1000).Error)
+	_, again := call(created.Data.Id, "disable", "")
+	require.True(t, again.Success)
+	assert.Equal(t, int64(1000), storedDisabledAt())
+
+	// 恢复日期不合法：字段错误，站点仍是禁用
+	for _, tc := range []struct{ body, key string }{
+		{`{}`, "Recovery start date must be a valid date"},
+		{dateBody(20261332), "Recovery start date must be a valid date"},
+		{dateBody(model.ReceivableBillDate(beijingNow.AddDate(0, 0, 1))), "Recovery start date cannot be later than today"},
+		{dateBody(model.ReceivableBillDate(beijingNow.AddDate(0, 0, -11))), "Recovery start date cannot be earlier than the bill start date"},
+	} {
+		_, result := call(created.Data.Id, "enable", tc.body)
+		assert.False(t, result.Success, tc.body)
+		assert.Equal(t, tc.key, result.MessageKey, tc.body)
+		assert.Equal(t, "recover_from_date", result.Field, tc.body)
+	}
+	_, broken := call(created.Data.Id, "enable", "{")
+	assert.Equal(t, "Invalid parameters", broken.MessageKey)
+	assert.Equal(t, int64(1000), storedDisabledAt())
+
+	// 恢复日期等于账单开始日期：通过（边界包含）
+	raw, enabled := call(created.Data.Id, "enable", dateBody(startDate))
+	require.True(t, enabled.Success, raw)
+	assert.Zero(t, enabled.Data.DisabledAt)
+	assert.Zero(t, storedDisabledAt())
+
+	// 已启用再启用：不校验日期，直接成功
+	_, repeated := call(created.Data.Id, "enable", `{}`)
+	assert.True(t, repeated.Success)
+
+	for _, action := range []string{"disable", "enable"} {
+		_, missing := call(9999, action, dateBody(startDate))
+		assert.False(t, missing.Success)
+		assert.Equal(t, "Site does not exist", missing.MessageKey)
+	}
+
+	raw, _ = thirdPartySiteCall[thirdPartySitePage](t, http.MethodGet, "/api/third_party_site/?p=1&page_size=10", "", nil, GetThirdPartySites)
+	assert.Contains(t, raw, `"disabled_at":0`)
+}
+
+// 服务器在 UTC、北京已是第二天凌晨时，"今天"按北京日期算；账单开始日期为 0 的旧站点不做下限校验。
+func TestThirdPartySiteEnableUsesBeijingToday(t *testing.T) {
+	db := setupThirdPartySiteTest(t)
+	site := channelPushSeedSite(t, db, "enable-beijing") // bill_start_date 为 0
+	now := time.Unix(1795365000, 0).UTC()                // 2026-11-22T16:30Z，即北京 11-23 00:30
+	disable := func() {
+		_, err := model.DisableThirdPartySite(site.Id, now)
+		require.NoError(t, err)
+	}
+
+	disable()
+	_, err := model.EnableThirdPartySite(site.Id, 20261124, now)
+	var fieldErr *model.ThirdPartySiteFieldError
+	require.ErrorAs(t, err, &fieldErr)
+	assert.Equal(t, "Recovery start date cannot be later than today", fieldErr.Message)
+	enabled, err := model.EnableThirdPartySite(site.Id, 20261123, now)
+	require.NoError(t, err)
+	assert.Zero(t, enabled.DisabledAt)
+
+	disable()
+	enabled, err = model.EnableThirdPartySite(site.Id, 20250101, now)
+	require.NoError(t, err)
+	assert.Zero(t, enabled.DisabledAt)
 }

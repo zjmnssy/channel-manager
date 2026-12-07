@@ -93,8 +93,9 @@ async function renderUsages(
     success: true,
     data: {
       sites: [
-        { id: 3, name: 'Site A', deleted: false },
-        { id: 4, name: 'Site B', deleted: true },
+        { id: 3, name: 'Site A', deleted: false, disabled: false },
+        { id: 4, name: 'Site B', deleted: true, disabled: false },
+        { id: 5, name: 'Site C', deleted: false, disabled: true },
       ],
       providers: [
         { id: 5, username: 'alice', disabled: false, payable_discount: 0.8 },
@@ -497,6 +498,17 @@ describe('ChannelUsagesTable', () => {
     await user.click(screen.getByRole('button', { name: /Site Name/ }))
 
     expect(await screen.findByText('Site B (deleted)')).toBeInTheDocument()
+  })
+
+  it('labels a disabled site in the site filter', async () => {
+    await renderUsages()
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await screen.findByText('gpt-dcmark-3-17')
+
+    await user.click(screen.getByRole('button', { name: /Site Name/ }))
+
+    expect(await screen.findByText('Site C (disabled)')).toBeInTheDocument()
+    expect(screen.getByText('Site B (deleted)')).toBeInTheDocument()
   })
 
   it('exports the usages of the current filters', async () => {

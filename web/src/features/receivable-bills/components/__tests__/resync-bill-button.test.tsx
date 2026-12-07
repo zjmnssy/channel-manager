@@ -58,6 +58,7 @@ const baseBill: ReceivableBill = {
   receivable_amount: '98.765430',
   error: null,
   site_deleted: false,
+  site_disabled: false,
 }
 
 async function renderButton(bill: ReceivableBill) {
@@ -149,6 +150,17 @@ describe('ResyncBillButton', () => {
     await renderButton({ ...baseBill, site_deleted: true })
 
     expect(screen.getByRole('button', { name: 'Resync' })).toBeDisabled()
+  })
+
+  it('is unavailable for a bill of a disabled site', async () => {
+    const user = await renderButton({ ...baseBill, site_disabled: true })
+    const button = screen.getByRole('button', { name: 'Resync' })
+
+    expect(button).toBeDisabled()
+    await user.hover(button)
+    expect(
+      (await screen.findAllByText('The site is disabled')).length
+    ).toBeGreaterThan(0)
   })
 
   it('shows the server reason when the bill is being synced', async () => {

@@ -30,6 +30,8 @@ export interface ThirdPartySite {
   receivable_discount: number
   /** Beijing date (YYYYMMDD) the site's daily bills start on */
   bill_start_date: number
+  /** Unix timestamp (seconds) the site was disabled at; 0 means enabled */
+  disabled_at: number
   created_time: number
   updated_time: number
 }
@@ -60,4 +62,9 @@ export interface ApiResponse<T> {
   data?: T
 }
 
-export type ThirdPartySitesDialogType = 'create' | 'update' | 'delete'
+export type ThirdPartySitesDialogType =
+  | 'create'
+  | 'update'
+  | 'delete'
+  | 'disable'
+  | 'enable'

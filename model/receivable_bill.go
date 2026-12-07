@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"time"
 
@@ -231,10 +232,11 @@ func ReceivableRowCoverage[T ReceivableRow]() (map[int]ReceivableCoverage, error
 	return coverage, nil
 }
 
-// ListReceivableSyncSites 返回需要同步账单的站点：未删除、类型为 NewAPI，带 ApiKey，读取时不写 SQL 日志。
+// ListReceivableSyncSites 返回需要同步账单的站点：未删除、未禁用、类型为 NewAPI，带 ApiKey，读取时不写 SQL 日志。
 func ListReceivableSyncSites() ([]*ThirdPartySite, error) {
 	var sites []*ThirdPartySite
-	err := DB.Session(&gorm.Session{Logger: logger.Discard}).Where("type = ?", ThirdPartySiteTypeNewAPI).Order("id").Find(&sites).Error
+	err := DB.Session(&gorm.Session{Logger: logger.Discard}).
+		Where("type = ? AND disabled_at = ?", ThirdPartySiteTypeNewAPI, 0).Order("id").Find(&sites).Error
 	return sites, err
 }
 
@@ -295,17 +297,33 @@ func RetryFailedReceivableHoursOfDay(siteID int, dayStart, now int64) error {
 }
 
 // retryFailedReceivableRowsOfSite 把站点在两张表中失败的行改为重试中、立即重试，尝试次数重新计。
-// 编辑站点多半修好了失败的原因（ApiKey、地址或权限）。
-func retryFailedReceivableRowsOfSite(tx *gorm.DB, siteID int, now int64) error {
+// 编辑站点多半修好了失败的原因（ApiKey、地址或权限）。fromDate 不为 0 时只处理该北京日期起的行：
+// 日账单看 bill_date，小时数据看 bill_hour 不早于该日 0 点；为 0 时不限日期。
+func retryFailedReceivableRowsOfSite(tx *gorm.DB, siteID int, fromDate int, now int64) error {
 	updates := map[string]any{
 		"status":        ReceivableBillStatusRetrying,
 		"attempts":      0,
 		"next_retry_at": 0,
 		"updated_time":  now,
 	}
+	var dayStart int64
+	if fromDate > 0 {
+		start, ok := ReceivableBillDayStart(fromDate)
+		if !ok {
+			return fmt.Errorf("invalid recovery date %d", fromDate)
+		}
+		dayStart = start.Unix()
+	}
 	for _, table := range []any{&ReceivableBill{}, &ReceivableBillHour{}} {
-		err := tx.Model(table).Where("site_id = ? AND status = ?", siteID, ReceivableBillStatusFailed).Updates(updates).Error
-		if err != nil {
+		query := tx.Model(table).Where("site_id = ? AND status = ?", siteID, ReceivableBillStatusFailed)
+		if fromDate > 0 {
+			if _, isDaily := table.(*ReceivableBill); isDaily {
+				query = query.Where("bill_date >= ?", fromDate)
+			} else {
+				query = query.Where("bill_hour >= ?", dayStart)
+			}
+		}
+		if err := query.Updates(updates).Error; err != nil {
 			return err
 		}
 	}

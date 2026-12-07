@@ -219,6 +219,9 @@ func (turn *receivableSiteTurn) syncHours(firstHour, lastHour time.Time, rows in
 // takes the site's name and address even when it fails, so a bill that never
 // succeeds still has a name to show.
 func (turn *receivableSiteTurn) insertDay(day time.Time) bool {
+	if !turn.siteActive() {
+		return false
+	}
 	attempt := turn.read(day, receivableBillDay)
 	result := newReceivableSyncResult(attempt, 1, turn.now)
 	bill := &model.ReceivableBill{
@@ -248,6 +251,9 @@ func (turn *receivableSiteTurn) insertDay(day time.Time) bool {
 // retryDay retries a due bill once it holds the bill's lease; a bill someone else
 // is syncing is left to them.
 func (turn *receivableSiteTurn) retryDay(bill model.ReceivableBill) bool {
+	if !turn.siteActive() {
+		return false
+	}
 	day, ok := model.ReceivableBillDayStart(bill.BillDate)
 	if !ok {
 		return turn.fail(fmt.Errorf("bill %d has invalid date %d", bill.Id, bill.BillDate))
@@ -269,6 +275,9 @@ func (turn *receivableSiteTurn) retryDay(bill model.ReceivableBill) bool {
 
 // insertHour reads an hour that has no row yet and inserts its row.
 func (turn *receivableSiteTurn) insertHour(hour time.Time) bool {
+	if !turn.siteActive() {
+		return false
+	}
 	attempt := turn.read(hour, time.Hour)
 	result := newReceivableSyncResult(attempt, 1, turn.now)
 	err := model.InsertReceivableRow(&model.ReceivableBillHour{
@@ -293,6 +302,9 @@ func (turn *receivableSiteTurn) insertHour(hour time.Time) bool {
 // retryHour retries a due hour once it holds the row's lease; a row someone else is
 // syncing is left to them.
 func (turn *receivableSiteTurn) retryHour(row model.ReceivableBillHour) bool {
+	if !turn.siteActive() {
+		return false
+	}
 	lease, claimed, err := model.ClaimDueReceivableRow[model.ReceivableBillHour](row.Id, turn.now)
 	if err != nil {
 		return turn.fail(err)
@@ -319,6 +331,17 @@ func (turn *receivableSiteTurn) read(start time.Time, length time.Duration) Rece
 // one, retryable or not, and not once the turn has made all its attempts.
 func (turn *receivableSiteTurn) proceed(attempt ReceivableStatAttempt) bool {
 	return attempt.Failure == nil && turn.left > 0
+}
+
+// siteActive reports whether the turn may still read its site. The turn holds the
+// site read at the start of the scan, so the site may have been disabled or deleted
+// since; a site that is no longer active ends the turn quietly.
+func (turn *receivableSiteTurn) siteActive() bool {
+	active, err := model.ThirdPartySiteActive(turn.site.Id)
+	if err != nil {
+		return turn.fail(err)
+	}
+	return active
 }
 
 // fail logs a database error, which ends the turn.
@@ -415,6 +438,9 @@ func ResyncReceivableBill(ctx context.Context, billID int) (before model.Receiva
 	}
 	if err != nil {
 		return before, nil, err
+	}
+	if site.IsDisabled() {
+		return before, nil, model.ErrThirdPartySiteDisabled
 	}
 	day, ok := model.ReceivableBillDayStart(before.BillDate)
 	if !ok {

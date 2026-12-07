@@ -55,8 +55,16 @@ const site: ThirdPartySite = {
   remote_user_id: 7,
   receivable_discount: 0.85,
   bill_start_date: 20261101,
+  disabled_at: 0,
   created_time: 1,
   updated_time: 1,
+}
+
+const disabledSite: ThirdPartySite = {
+  ...site,
+  id: 6,
+  name: 'Beta',
+  disabled_at: 1795368600,
 }
 
 const clients: QueryClient[] = []
@@ -311,5 +319,53 @@ describe('ThirdPartySitesTable', () => {
         'No third-party sites available. Add your first site to get started.'
       )
     ).toBeInTheDocument()
+  })
+
+  it('shows whether each site is enabled', async () => {
+    await renderPage([site, disabledSite])
+
+    expect(await screen.findByText('Enabled')).toBeInTheDocument()
+    expect(screen.getByText('Disabled')).toBeInTheDocument()
+  })
+
+  it('offers Disable for an enabled site and Enable for a disabled one', async () => {
+    await renderPage([site, disabledSite])
+    const user = userEvent.setup()
+    await screen.findByText('Alpha')
+
+    const menus = screen.getAllByRole('button', { name: 'Open menu' })
+    await user.click(menus[0])
+    expect(
+      await screen.findByRole('menuitem', { name: 'Disable' })
+    ).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await user.click(menus[1])
+    expect(
+      await screen.findByRole('menuitem', { name: 'Enable' })
+    ).toBeInTheDocument()
+  })
+
+  it('disables a site after confirmation', async () => {
+    await renderPage([{ ...site, id: 1 }])
+    const user = userEvent.setup()
+    const { success } = spyToasts()
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { ...site, id: 1 } },
+    })
+    await screen.findByText('Alpha')
+
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Disable' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('Disable Site')).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: 'Disable' }))
+
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith('/api/third_party_site/1/disable')
+    )
+    await waitFor(() =>
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    )
+    expect(success).toHaveBeenCalledWith('Site disabled successfully')
   })
 })

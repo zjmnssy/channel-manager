@@ -22,10 +22,11 @@ type receivableBillView struct {
 	ReceivableAmount *string         `json:"receivable_amount"`
 	Error            *common.Message `json:"error"`
 	SiteDeleted      bool            `json:"site_deleted"`
+	SiteDisabled     bool            `json:"site_disabled"`
 }
 
-func newReceivableBillView(bill *model.ReceivableBill, deleted bool) receivableBillView {
-	view := receivableBillView{ReceivableBill: *bill, SiteDeleted: deleted}
+func newReceivableBillView(bill *model.ReceivableBill, site model.ReceivableBillSiteOption) receivableBillView {
+	view := receivableBillView{ReceivableBill: *bill, SiteDeleted: site.Deleted, SiteDisabled: site.Disabled}
 	if bill.Status == model.ReceivableBillStatusSuccess {
 		amount := model.ReceivableAmount(bill.Quota, bill.QuotaPerUnit).StringFixed(6)
 		receivable := model.ReceivableAmountAfterDiscount(bill.Quota, bill.QuotaPerUnit, bill.ReceivableDiscount).StringFixed(6)
@@ -97,19 +98,17 @@ func parseReceivableBillFilter(c *gin.Context) (model.ReceivableBillFilter, bool
 	return filter, true
 }
 
-// deletedReceivableBillSites 返回已删除站点的 id 集合。
-func deletedReceivableBillSites() (map[int]bool, error) {
+// receivableBillSites 返回包括已删除在内的所有站点，按 id 索引。
+func receivableBillSites() (map[int]model.ReceivableBillSiteOption, error) {
 	options, err := model.ListReceivableBillSiteOptions()
 	if err != nil {
 		return nil, err
 	}
-	deleted := make(map[int]bool)
+	sites := make(map[int]model.ReceivableBillSiteOption, len(options))
 	for _, option := range options {
-		if option.Deleted {
-			deleted[option.Id] = true
-		}
+		sites[option.Id] = option
 	}
-	return deleted, nil
+	return sites, nil
 }
 
 func GetReceivableBills(c *gin.Context) {
@@ -123,14 +122,14 @@ func GetReceivableBills(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	deleted, err := deletedReceivableBillSites()
+	sites, err := receivableBillSites()
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	views := make([]receivableBillView, len(bills))
 	for i, bill := range bills {
-		views[i] = newReceivableBillView(bill, deleted[bill.SiteId])
+		views[i] = newReceivableBillView(bill, sites[bill.SiteId])
 	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(views)
@@ -212,6 +211,10 @@ func ResyncReceivableBill(c *gin.Context) {
 		params["failure_reason"] = "site_deleted"
 		common.ApiErrorT(c, err.Error())
 		return
+	case errors.Is(err, model.ErrThirdPartySiteDisabled):
+		params["failure_reason"] = "site_disabled"
+		common.ApiErrorT(c, err.Error())
+		return
 	case errors.Is(err, model.ErrReceivableBillSyncing):
 		params["failure_reason"] = "syncing"
 		common.ApiErrorT(c, err.Error())
@@ -227,5 +230,5 @@ func ResyncReceivableBill(c *gin.Context) {
 		params["quota"] = after.Quota
 	}
 	success = after.Status == model.ReceivableBillStatusSuccess
-	common.ApiSuccess(c, newReceivableBillView(after, false))
+	common.ApiSuccess(c, newReceivableBillView(after, model.ReceivableBillSiteOption{}))
 }

@@ -53,12 +53,14 @@ export type ReceivableBill = {
   receivable_amount: string | null // amount × receivable discount, only for a successful bill
   error: { key: string; params?: Record<string, unknown> } | null
   site_deleted: boolean
+  site_disabled: boolean
 }
 
 export type ReceivableBillSite = {
   id: number
   name: string
   deleted: boolean
+  disabled: boolean
 }
 
 export type DailyBillFilter = {

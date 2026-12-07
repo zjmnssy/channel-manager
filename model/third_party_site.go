@@ -22,6 +22,9 @@ const (
 
 var ErrThirdPartySiteNotFound = errors.New("Site does not exist")
 
+// ErrThirdPartySiteDisabled is returned by remote calls refused because the site is disabled.
+var ErrThirdPartySiteDisabled = errors.New("The site is disabled")
+
 type ThirdPartySite struct {
 	Id           int    `json:"id"`
 	Name         string `json:"name" gorm:"size:128;not null"`
@@ -36,16 +39,32 @@ type ThirdPartySite struct {
 	// BillStartDate is the Beijing date (YYYYMMDD) daily receivable bills start on.
 	// Only a site saved before the column existed has 0, until
 	// InitializeThirdPartySiteBillStartDates fills it in.
-	BillStartDate int            `json:"bill_start_date" gorm:"not null;default:0"`
-	CreatedTime   int64          `json:"created_time" gorm:"bigint"`
-	UpdatedTime   int64          `json:"updated_time" gorm:"bigint"`
-	DeletedAt     gorm.DeletedAt `json:"-" gorm:"index"`
+	BillStartDate int `json:"bill_start_date" gorm:"not null;default:0"`
+	// DisabledAt 是站点被禁用的时刻（Unix 秒），0 表示启用中。禁用中的站点不被访问，
+	// 也不自动写入它的数据；已有数据原样保留。
+	DisabledAt  int64          `json:"disabled_at" gorm:"not null;default:0"`
+	CreatedTime int64          `json:"created_time" gorm:"bigint"`
+	UpdatedTime int64          `json:"updated_time" gorm:"bigint"`
+	DeletedAt   gorm.DeletedAt `json:"-" gorm:"index"`
 }
 
 // IsCommonUser reports whether the remote account is a common user, which cannot read
 // the admin-only endpoints.
 func (site *ThirdPartySite) IsCommonUser() bool {
 	return site.RemoteUserRole == ThirdPartySiteRoleCommon
+}
+
+// IsDisabled reports whether the site is disabled.
+func (site *ThirdPartySite) IsDisabled() bool {
+	return site.DisabledAt != 0
+}
+
+// ThirdPartySiteActive reports whether the site exists, is not deleted and is not
+// disabled. It counts rows instead of reading them, keeping the ApiKey out of SQL logs.
+func ThirdPartySiteActive(id int) (bool, error) {
+	var count int64
+	err := DB.Model(&ThirdPartySite{}).Where("id = ? AND disabled_at = ?", id, 0).Count(&count).Error
+	return count > 0, err
 }
 
 type ThirdPartySiteInput struct {
@@ -299,10 +318,15 @@ func UpdateThirdPartySite(id int, input ThirdPartySiteInput) (*ThirdPartySite, e
 		if err := tx.Model(&site).Select(columns).Updates(&site).Error; err != nil {
 			return err
 		}
-		if err := retryFailedReceivableRowsOfSite(tx, id, site.UpdatedTime); err != nil {
+		// 禁用期间不重试失败行，也不重开应付拉取：站点不访问、数据不自动变动，
+		// 重试统一放到启用时按所选日期做。
+		if site.IsDisabled() {
+			return nil
+		}
+		if err := retryFailedReceivableRowsOfSite(tx, id, 0, site.UpdatedTime); err != nil {
 			return err
 		}
-		return reopenPayablePullsOnSiteEdit(tx, &site, oldBaseURL != site.BaseURL, site.UpdatedTime)
+		return applySiteChangeToLatestPayablePull(tx, &site, oldBaseURL != site.BaseURL, site.UpdatedTime)
 	})
 	if err != nil {
 		return nil, err
@@ -330,4 +354,87 @@ func DeleteThirdPartySite(id int) error {
 		}
 		return FailPayablePullsOfDeletedSites(tx, common.GetTimestamp())
 	})
+}
+
+// DisableThirdPartySite disables a site and returns it. A disabled site is returned
+// unchanged, so the first disable time is kept.
+func DisableThirdPartySite(id int, now time.Time) (*ThirdPartySite, error) {
+	var site ThirdPartySite
+	// Keep the ApiKey out of SQL logs even with DEBUG=true; failed SQL is dropped too.
+	err := DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).First(&site, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrThirdPartySiteNotFound
+			}
+			return err
+		}
+		if site.IsDisabled() {
+			return nil
+		}
+		if err := tx.Model(&site).Updates(map[string]any{"disabled_at": now.Unix(), "updated_time": now.Unix()}).Error; err != nil {
+			return err
+		}
+		site.DisabledAt = now.Unix()
+		site.UpdatedTime = now.Unix()
+		// 禁用即冻结：最新任务里未完成的应付进度立即记为失败，任务不会一直停在运行中。
+		return applySiteChangeToLatestPayablePull(tx, &site, false, now.Unix())
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &site, nil
+}
+
+// EnableThirdPartySite enables a site and returns it. recoverFromDate is the Beijing
+// date (YYYYMMDD) to recover data from; an enabled site is returned unchanged without
+// checking it.
+func EnableThirdPartySite(id int, recoverFromDate int, now time.Time) (*ThirdPartySite, error) {
+	var site ThirdPartySite
+	// Keep the ApiKey out of SQL logs even with DEBUG=true; failed SQL is dropped too.
+	err := DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).First(&site, id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrThirdPartySiteNotFound
+			}
+			return err
+		}
+		if !site.IsDisabled() {
+			return nil
+		}
+		if err := checkThirdPartySiteRecoverFromDate(&site, recoverFromDate, now); err != nil {
+			return err
+		}
+		if err := tx.Model(&site).Updates(map[string]any{"disabled_at": 0, "updated_time": now.Unix()}).Error; err != nil {
+			return err
+		}
+		site.DisabledAt = 0
+		site.UpdatedTime = now.Unix()
+		if err := retryFailedReceivableRowsOfSite(tx, id, recoverFromDate, now.Unix()); err != nil {
+			return err
+		}
+		// 最新任务里因禁用而失败的应付进度改为重试中，禁用期间的用量合并计入这一次拉取。
+		if err := applySiteChangeToLatestPayablePull(tx, &site, false, now.Unix()); err != nil {
+			return err
+		}
+		// 禁用期间错过的提醒不补发：按“重新开启提醒”的做法重置已开启提醒的进度，
+		// 避免补齐过程中发出不完整或刷屏的提醒。
+		return restartReceivableBillRemindersOfSite(tx, id, now)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &site, nil
+}
+
+func checkThirdPartySiteRecoverFromDate(site *ThirdPartySite, date int, now time.Time) error {
+	if _, ok := ReceivableBillDayStart(date); !ok {
+		return &ThirdPartySiteFieldError{Field: "recover_from_date", Message: "Recovery start date must be a valid date"}
+	}
+	if date > ReceivableBillDate(now) {
+		return &ThirdPartySiteFieldError{Field: "recover_from_date", Message: "Recovery start date cannot be later than today"}
+	}
+	if site.BillStartDate > 0 && date < site.BillStartDate {
+		return &ThirdPartySiteFieldError{Field: "recover_from_date", Message: "Recovery start date cannot be earlier than the bill start date"}
+	}
+	return nil
 }

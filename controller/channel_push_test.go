@@ -2049,3 +2049,50 @@ func TestChannelPushCommonUserSite(t *testing.T) {
 	moved := call(http.MethodPut, "", channelPushTaskBody(t, alpha.Id, []int{supplier.Id}, nil), UpdateChannelPushTask)
 	require.True(t, moved.Success, moved.Message)
 }
+
+// 禁用站点：推送任务不到期，已认领的运行以"站点已禁用"结束，读分组被拒，都不访问站点；禁用先于普通用户判断。
+// 启用后任务照常到期。
+func TestChannelPushDisabledSite(t *testing.T) {
+	db := setupChannelPushTest(t)
+	const disabledKey = "The site is disabled"
+	site := channelPushSeedSite(t, db, "alpha")
+	supplier := channelPushSeedSupplier(t, db, "sup-a")
+	task := channelPushNewTask(t, db, site.Id, supplier.Id)
+	_, err := model.DisableThirdPartySite(site.Id, time.Now())
+	require.NoError(t, err)
+	makeDue := func() int64 {
+		now := common.GetTimestamp()
+		require.NoError(t, db.Model(&model.ChannelPushTask{}).Where("id = ?", task.Id).
+			Updates(map[string]any{"enabled": true, "next_run_at": now}).Error)
+		return now
+	}
+
+	now := makeDue()
+	due, err := model.ListDueChannelPushTasks(now, 10)
+	require.NoError(t, err)
+	assert.Empty(t, due)
+
+	fake := newFakeNewAPISite(t)
+	run := channelPushRunOnce(t, db, task, fake)
+	assert.Equal(t, disabledKey, channelPushRunError(t, run).Key)
+	assert.Empty(t, fake.recorded(http.MethodGet, "/api/channel/"))
+	assert.Empty(t, fake.writeRequests())
+
+	require.NoError(t, db.Model(&model.ThirdPartySite{}).Where("id = ?", site.Id).
+		Update("remote_user_role", model.ThirdPartySiteRoleCommon).Error)
+	_, groups := thirdPartySiteCall[[]string](t, http.MethodGet, "/api/push/channel/sites/"+strconv.Itoa(site.Id)+"/groups", "",
+		channelPushIdParam(site.Id), GetChannelPushSiteGroups)
+	assert.False(t, groups.Success)
+	assert.Equal(t, disabledKey, groups.MessageKey)
+	assert.Empty(t, fake.recorded(http.MethodGet, "/api/group/"))
+	require.NoError(t, db.Model(&model.ThirdPartySite{}).Where("id = ?", site.Id).
+		Update("remote_user_role", model.ThirdPartySiteRoleAdmin).Error)
+
+	_, err = model.EnableThirdPartySite(site.Id, model.ReceivableBillDate(time.Now()), time.Now())
+	require.NoError(t, err)
+	now = makeDue()
+	due, err = model.ListDueChannelPushTasks(now, 10)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	assert.Equal(t, task.Id, due[0].Id)
+}

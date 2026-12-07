@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ThirdPartySiteDeleteDialog } from './third-party-site-delete-dialog'
+import { ThirdPartySiteDisableDialog } from './third-party-site-disable-dialog'
+import { ThirdPartySiteEnableDialog } from './third-party-site-enable-dialog'
 import { ThirdPartySiteMutateDialog } from './third-party-site-mutate-dialog'
 import { useThirdPartySites } from './third-party-sites-provider'
 
@@ -38,6 +40,15 @@ export function ThirdPartySitesDialogs() {
         />
       )}
       <ThirdPartySiteDeleteDialog />
+      <ThirdPartySiteDisableDialog />
+      {currentRow && (
+        <ThirdPartySiteEnableDialog
+          key={currentRow.id}
+          open={open === 'enable'}
+          onOpenChange={(isOpen) => !isOpen && setOpen(null)}
+          site={currentRow}
+        />
+      )}
     </>
   )
 }

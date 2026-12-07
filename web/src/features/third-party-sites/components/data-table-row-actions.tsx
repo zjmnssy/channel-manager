@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Row } from '@tanstack/react-table'
-import { Edit, Trash2 } from 'lucide-react'
+import { Edit, Power, PowerOff, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
@@ -37,6 +37,7 @@ interface DataTableRowActionsProps {
 export function DataTableRowActions(props: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const { setOpen, setCurrentRow } = useThirdPartySites()
+  const isDisabled = props.row.original.disabled_at > 0
 
   return (
     <DataTableRowActionMenu ariaLabel={t('Open menu')} modal={false}>
@@ -49,6 +50,17 @@ export function DataTableRowActions(props: DataTableRowActionsProps) {
         {t('Edit')}
         <DropdownMenuShortcut>
           <Edit size={16} />
+        </DropdownMenuShortcut>
+      </DropdownMenuItem>
+      <DropdownMenuItem
+        onClick={() => {
+          setCurrentRow(props.row.original)
+          setOpen(isDisabled ? 'enable' : 'disable')
+        }}
+      >
+        {isDisabled ? t('Enable') : t('Disable')}
+        <DropdownMenuShortcut>
+          {isDisabled ? <Power size={16} /> : <PowerOff size={16} />}
         </DropdownMenuShortcut>
       </DropdownMenuItem>
       <DropdownMenuSeparator />

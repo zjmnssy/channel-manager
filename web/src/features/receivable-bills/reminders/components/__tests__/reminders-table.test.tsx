@@ -48,6 +48,7 @@ const monthly: ReceivableBillReminder = {
   name: 'Monthly check',
   site_name: 'Site A',
   site_deleted: false,
+  site_disabled: false,
   amount_enabled: true,
   amount_threshold: '1000',
   cycle_enabled: true,
@@ -210,6 +211,16 @@ describe('RemindersTable list', () => {
     expect(row.getByText('Site C (deleted)')).toBeInTheDocument()
     expect(row.getByRole('button', { name: 'Edit' })).toBeDisabled()
     expect(row.getByRole('button', { name: 'Send test' })).toBeDisabled()
+  })
+
+  it('marks a reminder of a disabled site', async () => {
+    mockApi([{ ...monthly, id: 5, site_disabled: true }])
+    renderTable()
+
+    await screen.findByText('Monthly check')
+    expect(
+      rowOf('Monthly check').getByText('Site A (disabled)')
+    ).toBeInTheDocument()
   })
 })
 

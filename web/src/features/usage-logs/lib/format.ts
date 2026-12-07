@@ -541,6 +541,8 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'third_party_site.create': 'Created a third-party site',
   'third_party_site.update': 'Updated a third-party site',
   'third_party_site.delete': 'Deleted a third-party site',
+  'third_party_site.disable': 'Disabled a third-party site',
+  'third_party_site.enable': 'Enabled a third-party site',
   // Channel push
   'channel_push.task_create': 'Created a channel push task',
   'channel_push.task_update': 'Updated a channel push task',

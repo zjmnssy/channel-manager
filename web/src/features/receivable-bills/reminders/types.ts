@@ -55,6 +55,7 @@ export type ReceivableBillReminder = {
   name: string
   site_name: string
   site_deleted: boolean
+  site_disabled: boolean
   amount_enabled: boolean
   /** US dollars; empty when the amount reminder has no threshold */
   amount_threshold: string

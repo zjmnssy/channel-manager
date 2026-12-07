@@ -53,10 +53,10 @@ const MsgPayablePullSuperseded = "Replaced by the next day's pull task"
 // MsgPayablePullSiteNotAdmin 是站点账号不是管理员、没有读渠道列表的权限时写入 last_error 的英文消息键。
 const MsgPayablePullSiteNotAdmin = "The site account is not an administrator, so channel usage is not pulled"
 
-// PayablePullNotAdminUpdates 是把进度记为“站点账号不是管理员”失败要写入的值；
+// PayablePullStopUpdates 是把进度记为中止失败要写入的值；message 是写进 last_error 的英文消息键。
 // 不含 attempts、lease_until 和 updated_time，由调用方按场景补上。
-func PayablePullNotAdminUpdates(now int64) (map[string]any, error) {
-	lastError, err := common.Marshal(common.NewMessage(MsgPayablePullSiteNotAdmin))
+func PayablePullStopUpdates(message string, now int64) (map[string]any, error) {
+	lastError, err := common.Marshal(common.NewMessage(message))
 	if err != nil {
 		return nil, err
 	}
@@ -322,12 +322,12 @@ func RefreshSettledPayableTasks(now int64) error {
 	return nil
 }
 
-// reopenPayablePullsOnSiteEdit 编辑站点后重开它在最新任务里的进度行；superseded 行和更早任务的行不动。
-// 站点已是普通用户（无权读渠道列表）时只处理 pending/retrying 的行：立即记为失败并清掉租约，不重开、不删明细，
-// 其他状态不动（已失败的行保留原来的错误）；这个分支排在最前，改地址同时改成普通用户也不会重拉。
+// applySiteChangeToLatestPayablePull 在站点被禁用、启用或编辑后，处理它在最新任务里的进度行；superseded 行和更早任务的行不动。
+// 站点已禁用或已是普通用户（无权读渠道列表）时只处理 pending/retrying 的行：立即记为失败并清掉租约，不重开、不删明细，
+// 其他状态不动（已失败的行保留原来的错误）；两者都成立时以禁用为准；这个分支排在最前，改地址同时禁用或改成普通用户也不会重拉。
 // 否则地址变化时旧地址拉到的明细作废，pending/retrying/failed 的行从第 1 页重拉；
 // 地址未变时只把 failed 的行改为重试，页码不动。
-func reopenPayablePullsOnSiteEdit(tx *gorm.DB, site *ThirdPartySite, baseURLChanged bool, now int64) error {
+func applySiteChangeToLatestPayablePull(tx *gorm.DB, site *ThirdPartySite, baseURLChanged bool, now int64) error {
 	var latest PayablePullTask
 	if err := tx.Order("bill_date DESC").Limit(1).Find(&latest).Error; err != nil {
 		return err
@@ -344,16 +344,20 @@ func reopenPayablePullsOnSiteEdit(tx *gorm.DB, site *ThirdPartySite, baseURLChan
 	}
 	var err error
 	switch {
-	case site.IsCommonUser():
+	case site.IsDisabled() || site.IsCommonUser():
 		if pull.Status != PayablePullPending && pull.Status != PayablePullRetrying {
 			return nil
 		}
+		message := MsgPayablePullSiteNotAdmin
+		if site.IsDisabled() {
+			message = ErrThirdPartySiteDisabled.Error()
+		}
 		var updates map[string]any
-		if updates, err = PayablePullNotAdminUpdates(now); err == nil {
+		if updates, err = PayablePullStopUpdates(message, now); err == nil {
 			updates["lease_until"] = int64(0) // 清掉租约：双保险。正在进行的拉取已被下面的 status 条件拒写；进度万一又被改回未完成，旧租约也不再匹配
 			updates["updated_time"] = now
 			// 状态在 UPDATE 条件里再核对一次：上面的读不加锁，其间进行中的保存可能已提交 success/failed，
-			// MySQL/PostgreSQL 的 UPDATE 看到的是最新已提交的行，已结束的进度不能被改写成“不是管理员”。
+			// MySQL/PostgreSQL 的 UPDATE 看到的是最新已提交的行，已结束的进度不能被改写成失败。
 			err = tx.Model(&PayablePullSite{}).Where("id = ? AND status IN ?", pull.Id, payablePullUnfinished).Updates(updates).Error
 		}
 	case baseURLChanged && pull.Status != PayablePullSuccess && pull.Status != PayablePullSuperseded:

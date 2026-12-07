@@ -844,6 +844,13 @@ func TestReceivableBillSiteOptions(t *testing.T) {
 	siteB := receivableSeedSite(t, db, "rb-opt-b", "https://rb-opt-b.example.com", 1)
 	siteC := receivableSeedSite(t, db, "rb-opt-c", "https://rb-opt-c.example.com", 1)
 	require.NoError(t, db.Delete(siteB).Error)
+	siteD := receivableSeedSite(t, db, "rb-opt-d", "https://rb-opt-d.example.com", 1)
+	siteE := receivableSeedSite(t, db, "rb-opt-e", "https://rb-opt-e.example.com", 1)
+	for _, id := range []int{siteD.Id, siteE.Id} {
+		_, err := model.DisableThirdPartySite(id, time.Now())
+		require.NoError(t, err)
+	}
+	require.NoError(t, model.DeleteThirdPartySite(siteE.Id)) // 禁用后又删除：按已删除处理
 
 	response := receivableRequest(t, http.MethodGet, "/api/receivable_bill/sites", nil, nil, GetReceivableBillSites)
 	reply := receivableReplyOf(t, response)
@@ -852,7 +859,8 @@ func TestReceivableBillSiteOptions(t *testing.T) {
 	require.NoError(t, common.Unmarshal(reply.Data, &options))
 	// 在线站点在前，已删除的在后
 	assert.Equal(t, []model.ReceivableBillSiteOption{
-		{Id: siteA.Id, Name: siteA.Name}, {Id: siteC.Id, Name: siteC.Name}, {Id: siteB.Id, Name: siteB.Name, Deleted: true},
+		{Id: siteA.Id, Name: siteA.Name}, {Id: siteC.Id, Name: siteC.Name}, {Id: siteD.Id, Name: siteD.Name, Disabled: true},
+		{Id: siteB.Id, Name: siteB.Name, Deleted: true}, {Id: siteE.Id, Name: siteE.Name, Deleted: true},
 	}, options)
 	assert.NotContains(t, response.Body.String(), "api_key")
 	assert.NotContains(t, response.Body.String(), "remote-access-token")
@@ -1163,6 +1171,51 @@ func TestReceivableBillTrend(t *testing.T) {
 	assert.Equal(t, "Date range cannot exceed 366 days", reply.MessageKey)
 }
 
+// 禁用站点整条不显示，也不计缺失：默认、显式指定、日视图、月视图都一样；禁用后又删除的按已删除处理。
+func TestReceivableBillTrendHidesDisabledSites(t *testing.T) {
+	db := setupReceivableBillTest(t)
+	live := receivableSeedSite(t, db, "rt-live", "https://rt-live.example.com", 1795190400)
+	frozen := receivableSeedSite(t, db, "rt-frozen", "https://rt-frozen.example.com", 1795190400)
+	gone := receivableSeedSite(t, db, "rt-gone", "https://rt-gone.example.com", 1795190400)
+	for _, site := range []*model.ThirdPartySite{live, frozen, gone} {
+		require.NoError(t, db.Create(&model.ReceivableBill{SiteId: site.Id, BillDate: 20261122, SiteName: site.Name,
+			Quota: 500000, QuotaPerUnit: model.ReceivableBillQuotaPerUnit, Status: model.ReceivableBillStatusSuccess}).Error)
+		require.NoError(t, db.Create(&model.ReceivableBillHour{SiteId: site.Id, BillHour: 1795294800,
+			Quota: 500000, QuotaPerUnit: model.ReceivableBillQuotaPerUnit, Status: model.ReceivableBillStatusSuccess}).Error)
+	}
+	for _, site := range []*model.ThirdPartySite{frozen, gone} {
+		_, err := model.DisableThirdPartySite(site.Id, time.Unix(1795368600, 0))
+		require.NoError(t, err)
+	}
+	require.NoError(t, model.DeleteThirdPartySite(gone.Id))
+	now := time.Unix(1795401000, 0) // 北京 11-23 10:30
+	seriesOf := func(trend *service.ReceivableTrend) map[int]bool {
+		ids := map[int]bool{}
+		for _, series := range trend.Series {
+			ids[series.SiteID] = series.Deleted
+		}
+		return ids
+	}
+
+	month, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "month", StartDate: 20261121, EndDate: 20261123}, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{live.Id: false, gone.Id: true}, seriesOf(month))
+	day, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "day", Date: 20261122}, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{live.Id: false, gone.Id: true}, seriesOf(day))
+	// 缺失点只算启用站点：它 11-22 只有 05:00 一条小时数据，06:00–23:00 共 18 个点缺失；
+	// 05:00 之前早于它的第一条数据，不算；已删除的不算。禁用站点若被计入会是 36。
+	assert.Equal(t, 18, day.MissingCount)
+	onlyFrozen, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "day", Date: 20261122, SiteIDs: []int{frozen.Id}}, now)
+	require.NoError(t, err)
+	assert.Empty(t, onlyFrozen.Series)
+	assert.Zero(t, onlyFrozen.MissingCount)
+	mixed, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "day", Date: 20261122, SiteIDs: []int{live.Id, frozen.Id}}, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{live.Id: false}, seriesOf(mixed))
+	assert.Equal(t, 18, mixed.MissingCount)
+}
+
 func TestReceivableBillExport(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	db := setupReceivableBillTest(t)
@@ -1231,4 +1284,92 @@ func TestReceivableBillExport(t *testing.T) {
 	reply := receivableReplyOf(t, export("end_date=20261123", "zh-CN"))
 	assert.False(t, reply.Success)
 	assert.Equal(t, "Invalid parameters", reply.MessageKey)
+}
+
+// 扫描途中站点被禁用：下一次请求前重读状态后停下，禁用之后最多再写一行；禁用期间的扫描不访问站点。
+func TestReceivableBillScanStopsWhenSiteDisabled(t *testing.T) {
+	db := setupReceivableBillTest(t)
+	fake := newFakeStatSite(t)
+	site := receivableSeedSite(t, db, "rb-disable-scan", fake.server.URL, 1795190400) // 北京 11-21 0 点创建
+	require.NoError(t, db.Model(site).Update("bill_start_date", 20261121).Error)
+	fake.onRequest = func(*http.Request) {
+		_, err := model.DisableThirdPartySite(site.Id, time.Unix(1795368600, 0))
+		assert.NoError(t, err)
+	}
+
+	// 北京 11-23 01:30：本该补 11-21、11-22 两天和其间的小时；第一次请求时站点被禁用，读完 11-21 就停
+	assert.Equal(t, [][2]int64{{1795190400, 1795276800}}, receivableScan(fake, 1795368600))
+	assert.Equal(t, model.ReceivableBillStatusSuccess, receivableBillOf(t, db, site.Id, 20261121).Status)
+	var bills, hours int64
+	require.NoError(t, db.Model(&model.ReceivableBill{}).Where("site_id = ?", site.Id).Count(&bills).Error)
+	require.NoError(t, db.Model(&model.ReceivableBillHour{}).Where("site_id = ?", site.Id).Count(&hours).Error)
+	assert.Equal(t, int64(1), bills)
+	assert.Zero(t, hours)
+
+	fake.onRequest = nil
+	assert.Empty(t, receivableScan(fake, 1795370700))
+}
+
+// 禁用站点的日账单不能手动重新同步：不访问站点、不改账单；列表标出站点已禁用。
+func TestReceivableBillDisabledSiteResyncAndView(t *testing.T) {
+	db := setupReceivableBillTest(t)
+	fake := newFakeStatSite(t)
+	site := receivableSeedSite(t, db, "rb-disable-resync", fake.server.URL, 1795190400)
+	bill := &model.ReceivableBill{SiteId: site.Id, BillDate: 20261122, SiteName: site.Name, SiteBaseURL: site.BaseURL,
+		Status: model.ReceivableBillStatusFailed, Attempts: 3}
+	require.NoError(t, db.Create(bill).Error)
+	_, err := model.DisableThirdPartySite(site.Id, time.Now())
+	require.NoError(t, err)
+
+	id := strconv.Itoa(bill.Id)
+	reply := receivableReplyOf(t, receivableRequest(t, http.MethodPost, "/api/receivable_bill/daily/"+id+"/sync", nil,
+		gin.Params{{Key: "id", Value: id}}, ResyncReceivableBill))
+	assert.False(t, reply.Success)
+	assert.Equal(t, "The site is disabled", reply.MessageKey)
+	assert.Empty(t, fake.windows())
+	assert.Equal(t, 3, receivableBillOf(t, db, site.Id, 20261122).Attempts)
+	_, params, _ := receivableAudits(t)
+	require.Len(t, params, 1)
+	assert.Equal(t, "site_disabled", params[0]["failure_reason"])
+
+	_, rows := receivableListOf(t, receivableRequest(t, http.MethodGet,
+		"/api/receivable_bill/daily?start_date=20261122&end_date=20261122&p=1&page_size=10", nil, nil, GetReceivableBills))
+	require.Len(t, rows, 1)
+	assert.Equal(t, true, rows[0]["site_disabled"])
+	assert.Equal(t, false, rows[0]["site_deleted"])
+}
+
+// 启用时只把恢复日期起的失败行改为重试中；禁用期间编辑站点不重试失败行。
+func TestReceivableBillEnableRetriesFailedRowsFromDate(t *testing.T) {
+	db := setupReceivableBillTest(t)
+	site := receivableSeedSite(t, db, "rb-recover", "https://rb-recover.example.com", 1795190400)
+	for _, date := range []int{20261121, 20261122} {
+		require.NoError(t, db.Create(&model.ReceivableBill{SiteId: site.Id, BillDate: date, SiteName: site.Name,
+			Status: model.ReceivableBillStatusFailed, Attempts: 5}).Error)
+	}
+	// 1795208400 = 北京 11-21 05:00，1795294800 = 北京 11-22 05:00
+	for _, hour := range []int64{1795208400, 1795294800} {
+		require.NoError(t, db.Create(&model.ReceivableBillHour{SiteId: site.Id, BillHour: hour,
+			Status: model.ReceivableBillStatusFailed, Attempts: 5}).Error)
+	}
+	_, err := model.DisableThirdPartySite(site.Id, time.Unix(1795368600, 0))
+	require.NoError(t, err)
+
+	// 禁用期间编辑：失败行不动
+	_, err = model.UpdateThirdPartySite(site.Id, model.ThirdPartySiteInput{Name: site.Name, Type: model.ThirdPartySiteTypeNewAPI,
+		BaseURL: site.BaseURL, RemoteUserID: site.RemoteUserID, ReceivableDiscount: site.ReceivableDiscount})
+	require.NoError(t, err)
+	assert.Equal(t, model.ReceivableBillStatusFailed, receivableBillOf(t, db, site.Id, 20261122).Status)
+
+	_, err = model.EnableThirdPartySite(site.Id, 20261122, time.Unix(1795401000, 0)) // 北京 11-23 10:30
+	require.NoError(t, err)
+	day := receivableBillOf(t, db, site.Id, 20261122)
+	assert.Equal(t, model.ReceivableBillStatusRetrying, day.Status)
+	assert.Zero(t, day.Attempts)
+	assert.Zero(t, day.NextRetryAt)
+	hour := receivableHourOf(t, db, site.Id, 1795294800)
+	assert.Equal(t, model.ReceivableBillStatusRetrying, hour.Status)
+	assert.Zero(t, hour.Attempts)
+	assert.Equal(t, model.ReceivableBillStatusFailed, receivableBillOf(t, db, site.Id, 20261121).Status)
+	assert.Equal(t, model.ReceivableBillStatusFailed, receivableHourOf(t, db, site.Id, 1795208400).Status)
 }

@@ -46,6 +46,7 @@ import { Switch } from '@/components/ui/switch'
 import { useWecomRobots } from '@/features/system-settings/integrations/wecom-robots/hooks/use-wecom-robots'
 
 import { useReceivableBillSiteOptions } from '../../hooks/use-receivable-bill-site-options'
+import { siteDisplayName } from '../../lib/site-name'
 import { useSaveReminder } from '../hooks/use-save-reminder'
 import {
   getReminderFormSchema,
@@ -94,9 +95,13 @@ export function ReminderFormDialog(props: ReminderFormDialogProps) {
   }, [props.open, props.reminder, form])
 
   // A deleted site has nothing to total, so it is not offered for a new reminder.
+  // A disabled site is still offered: enabling it restarts the cycle cursor.
   const siteItems = sites
     .filter((site) => !site.deleted)
-    .map((site) => ({ value: String(site.id), label: site.name }))
+    .map((site) => ({
+      value: String(site.id),
+      label: siteDisplayName(t, site.name, site),
+    }))
   const robotOptions = (robotsQuery.data ?? []).map((robot) => ({
     value: String(robot.id),
     label: robot.enabled

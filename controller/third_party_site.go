@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -66,6 +67,41 @@ func DeleteThirdPartySite(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, nil)
+}
+
+func DisableThirdPartySite(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid ID")
+		return
+	}
+	site, err := model.DisableThirdPartySite(id, time.Now())
+	if err != nil {
+		respondThirdPartySiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, site)
+}
+
+func EnableThirdPartySite(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid ID")
+		return
+	}
+	var input struct {
+		RecoverFromDate int `json:"recover_from_date"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &input); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	site, err := model.EnableThirdPartySite(id, input.RecoverFromDate, time.Now())
+	if err != nil {
+		respondThirdPartySiteError(c, err)
+		return
+	}
+	common.ApiSuccess(c, site)
 }
 
 // respondThirdPartySiteError answers a validation failure with the offending

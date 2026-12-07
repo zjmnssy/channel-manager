@@ -20,6 +20,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 
 import { DiscountValue } from '@/components/discount-value'
+import { StatusBadge } from '@/components/status-badge'
 import { TruncatedText } from '@/components/truncated-text'
 import { formatBillDate } from '@/features/receivable-bills/lib/bill-date'
 
@@ -40,6 +41,24 @@ export function useThirdPartySitesColumns(): ColumnDef<ThirdPartySite>[] {
       cell: ({ row }) => (
         <span className='font-medium'>{row.original.name}</span>
       ),
+    },
+    {
+      id: 'status',
+      header: t('Status'),
+      cell: ({ row }) =>
+        row.original.disabled_at > 0 ? (
+          <StatusBadge
+            label={t('Disabled')}
+            variant='neutral'
+            copyable={false}
+          />
+        ) : (
+          <StatusBadge
+            label={t('Enabled')}
+            variant='success'
+            copyable={false}
+          />
+        ),
     },
     {
       accessorKey: 'type',

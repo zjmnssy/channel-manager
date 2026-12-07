@@ -43,6 +43,16 @@ export function useThirdPartySitesColumns(): ColumnDef<ThirdPartySite>[] {
       ),
     },
     {
+      accessorKey: 'group',
+      header: t('Group'),
+      cell: ({ row }) =>
+        row.original.group ? (
+          <TruncatedText text={row.original.group} maxWidth='max-w-[160px]' />
+        ) : (
+          '—'
+        ),
+    },
+    {
       id: 'status',
       header: t('Status'),
       cell: ({ row }) =>

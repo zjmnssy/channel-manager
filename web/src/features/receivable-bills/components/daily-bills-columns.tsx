@@ -65,6 +65,19 @@ export function useDailyBillsColumns(): ColumnDef<ReceivableBill>[] {
         ),
       },
       {
+        accessorKey: 'site_group',
+        header: t('Group'),
+        cell: ({ row }) =>
+          row.original.site_group ? (
+            <TruncatedText
+              text={row.original.site_group}
+              maxWidth='max-w-[160px]'
+            />
+          ) : (
+            EMPTY
+          ),
+      },
+      {
         accessorKey: 'amount',
         header: t('Amount Before Discount ($)'),
         cell: ({ row }) =>

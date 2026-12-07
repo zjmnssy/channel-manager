@@ -20,11 +20,12 @@ var (
 // ReceivableTrendQuery selects a trend: the 24 hours of Date in the "day" view, or the
 // days from StartDate to EndDate (YYYYMMDD) in the "month" view.
 type ReceivableTrendQuery struct {
-	View      string // "day" | "month"
-	Date      int
-	StartDate int
-	EndDate   int
-	SiteIDs   []int // when empty, every live site and the deleted sites with data in range; disabled sites are never shown
+	View       string // "day" | "month"
+	Date       int
+	StartDate  int
+	EndDate    int
+	SiteIDs    []int    // when empty, every live site and the deleted sites with data in range; disabled sites are never shown
+	SiteGroups []string // when set, only the sites now in one of these groups can show; the other rules still apply
 }
 
 // ReceivableTrendSeries is one site's points; a nil amount has no successful data.
@@ -116,6 +117,14 @@ func BuildReceivableBillTrend(query ReceivableTrendQuery, now time.Time) (*Recei
 	options, err := model.ListReceivableBillSiteOptions()
 	if err != nil {
 		return nil, err
+	}
+	if len(query.SiteGroups) > 0 {
+		options = slices.DeleteFunc(options, func(option model.ReceivableBillSiteOption) bool {
+			return !slices.Contains(query.SiteGroups, option.Group)
+		})
+		if len(options) == 0 {
+			return trend, nil
+		}
 	}
 	siteOptions := make(map[int]model.ReceivableBillSiteOption, len(options))
 	for _, option := range options {

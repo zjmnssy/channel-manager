@@ -25,7 +25,13 @@ import {
   defaultStringifySearch,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -48,6 +54,7 @@ const baseBill: ReceivableBill = {
   site_id: 2,
   bill_date: 20261122,
   site_name: 'Site A',
+  site_group: '华东',
   site_base_url: 'https://a.example.com',
   quota: 61728394,
   quota_per_unit: 500000,
@@ -67,6 +74,21 @@ const baseBill: ReceivableBill = {
 
 const clients: QueryClient[] = []
 
+/** Stubs the browser download and returns the file names downloaded. */
+function stubDownloads(): string[] {
+  Object.assign(URL, {
+    createObjectURL: vi.fn(() => 'blob:bills'),
+    revokeObjectURL: vi.fn(),
+  })
+  const downloads: string[] = []
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement
+  ) {
+    downloads.push(this.download)
+  })
+  return downloads
+}
+
 async function renderBills(
   bills: ReceivableBill[] = [baseBill],
   initialUrl = '/receivable-bills/?tab=daily'
@@ -78,8 +100,8 @@ async function renderBills(
   vi.mocked(billApi.listReceivableBillSites).mockResolvedValue({
     success: true,
     data: [
-      { id: 1, name: 'Site A', deleted: false, disabled: false },
-      { id: 2, name: 'Site B', deleted: true, disabled: false },
+      { id: 1, name: 'Site A', group: '华东', deleted: false, disabled: false },
+      { id: 2, name: 'Site B', group: '华南', deleted: true, disabled: false },
     ],
   })
   const i18n = createInstance()
@@ -151,6 +173,7 @@ describe('DailyBillsTable', () => {
     ).toEqual([
       'Bill Date',
       'Site Name',
+      'Group',
       'Amount Before Discount ($)',
       'Receivable Discount',
       'Receivable Amount ($)',
@@ -173,6 +196,7 @@ describe('DailyBillsTable', () => {
     ).toEqual([
       'Bill Date',
       'Site Name',
+      'Group',
       'Amount Before Discount ($)',
       'Receivable Discount',
       'Receivable Amount ($)',
@@ -235,14 +259,7 @@ describe('DailyBillsTable', () => {
     vi.mocked(billApi.exportReceivableBills).mockResolvedValue(
       new Blob(['xlsx'])
     )
-    const createObjectURL = vi.fn(() => 'blob:bills')
-    Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() })
-    const downloads: string[] = []
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement
-    ) {
-      downloads.push(this.download)
-    })
+    const downloads = stubDownloads()
     await renderBills()
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
 
@@ -260,6 +277,82 @@ describe('DailyBillsTable', () => {
       expect(downloads).toEqual([
         'All Sites-Receivable Bills-20261101-20261123.xlsx',
       ])
+    )
+  })
+
+  it('exports the bills of the groups in the filter named after their sites', async () => {
+    vi.mocked(billApi.exportReceivableBills).mockResolvedValue(
+      new Blob(['xlsx'])
+    )
+    const downloads = stubDownloads()
+    await renderBills(
+      [baseBill],
+      `/receivable-bills/${defaultStringifySearch({ tab: 'daily', groups: ['华东'] })}`
+    )
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Export Excel' })
+    )
+
+    await waitFor(() =>
+      expect(billApi.exportReceivableBills).toHaveBeenCalledWith({
+        start_date: 20261101,
+        end_date: 20261123,
+        site_groups: ['华东'],
+      })
+    )
+    await waitFor(() =>
+      expect(downloads).toEqual([
+        'Site A-Receivable Bills-20261101-20261123.xlsx',
+      ])
+    )
+  })
+
+  it('shows the group of each bill and a dash for a site without one', async () => {
+    await renderBills([
+      baseBill,
+      { ...baseBill, id: 2, site_name: 'Site C', site_group: '' },
+    ])
+
+    const grouped = await screen.findByRole('row', { name: /Site A/ })
+    expect(within(grouped).getByText('华东')).toBeInTheDocument()
+    const ungrouped = screen.getByRole('row', { name: /Site C/ })
+    expect(within(ungrouped).getByText('—')).toBeInTheDocument()
+  })
+
+  it('filters the bills by a group picked, including the group of a deleted site', async () => {
+    await renderBills()
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+
+    await user.click(await screen.findByRole('button', { name: /Group/ }))
+    await user.click(await screen.findByRole('option', { name: '华南' }))
+
+    await waitFor(() =>
+      expect(billApi.listReceivableBills).toHaveBeenLastCalledWith(
+        expect.objectContaining({ site_groups: ['华南'], p: 1 })
+      )
+    )
+  })
+
+  it('clears the group filter on reset', async () => {
+    await renderBills(
+      [baseBill],
+      `/receivable-bills/${defaultStringifySearch({ tab: 'daily', groups: ['华东'] })}`
+    )
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+
+    await waitFor(() =>
+      expect(billApi.listReceivableBills).toHaveBeenCalledWith(
+        expect.objectContaining({ site_groups: ['华东'] })
+      )
+    )
+    await user.click(await screen.findByRole('button', { name: 'Reset' }))
+
+    await waitFor(() =>
+      expect(billApi.listReceivableBills).toHaveBeenLastCalledWith(
+        expect.objectContaining({ site_groups: [] })
+      )
     )
   })
 

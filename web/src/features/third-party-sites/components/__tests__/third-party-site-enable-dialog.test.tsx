@@ -37,6 +37,7 @@ import { ThirdPartySiteEnableDialog } from '../third-party-site-enable-dialog'
 const site: ThirdPartySite = {
   id: 1,
   name: 'Site A',
+  group: '',
   type: 'newapi',
   base_url: 'https://site-a.example.com',
   remote_user_role: 'admin',

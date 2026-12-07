@@ -19,7 +19,12 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { downloadBlob, receivableBillFileName } from '../export'
+import type { ReceivableBillSite } from '../../types'
+import {
+  downloadBlob,
+  exportSiteNames,
+  receivableBillFileName,
+} from '../export'
 
 const t = ((key: string) => key) as unknown as TFunction
 
@@ -46,6 +51,38 @@ describe('receivableBillFileName', () => {
     expect(receivableBillFileName(['A', 'B'], 20261101, 20261123, t)).toBe(
       'Multiple Sites-Receivable Bills-20261101-20261123.xlsx'
     )
+  })
+})
+
+describe('exportSiteNames', () => {
+  const sites: ReceivableBillSite[] = [
+    { id: 1, name: 'Site A', group: '华东', deleted: false, disabled: false },
+    { id: 2, name: 'Site B', group: '华南', deleted: true, disabled: false },
+    { id: 3, name: 'Site C', group: '华东', deleted: false, disabled: true },
+    { id: 4, name: 'Site D', group: '', deleted: false, disabled: false },
+  ]
+
+  it('names the picked sites when there is no group filter', () => {
+    expect(exportSiteNames(['2'], [], sites)).toEqual(['Site B'])
+    expect(exportSiteNames([], [], sites)).toEqual([])
+  })
+
+  it('names the sites of the picked groups, deleted and disabled ones too', () => {
+    expect(exportSiteNames([], ['华南'], sites)).toEqual(['Site B'])
+    expect(exportSiteNames([], ['华东'], sites)).toEqual(['Site A', 'Site C'])
+  })
+
+  it('keeps only the picked sites that are in the picked groups', () => {
+    expect(exportSiteNames(['1', '4'], ['华东'], sites)).toEqual(['Site A'])
+  })
+
+  it('falls back to the picked sites when none of them is in the picked groups', () => {
+    expect(exportSiteNames(['2'], ['华东'], sites)).toEqual(['Site B'])
+  })
+
+  it('names a picked site by its ID while the sites are not loaded', () => {
+    expect(exportSiteNames(['9'], [], [])).toEqual(['9'])
+    expect(exportSiteNames(['9'], ['华东'], [])).toEqual(['9'])
   })
 })
 

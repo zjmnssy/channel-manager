@@ -28,6 +28,7 @@ export type ThirdPartySiteFormMode = 'create' | 'update'
 
 export interface ThirdPartySiteFormValues {
   name: string
+  group: string
   type: string
   base_url: string
   remote_user_role: string
@@ -40,6 +41,7 @@ export interface ThirdPartySiteFormValues {
 
 export const THIRD_PARTY_SITE_FORM_DEFAULTS: ThirdPartySiteFormValues = {
   name: '',
+  group: '',
   type: 'newapi',
   base_url: '',
   remote_user_role: 'admin',
@@ -50,6 +52,7 @@ export const THIRD_PARTY_SITE_FORM_DEFAULTS: ThirdPartySiteFormValues = {
 }
 
 const NAME_MAX_LENGTH = 128
+const GROUP_MAX_LENGTH = 64
 const BASE_URL_MAX_LENGTH = 1024
 const API_KEY_MAX_LENGTH = 4096
 
@@ -111,6 +114,21 @@ export function getThirdPartySiteFormSchema(
         ctx.addIssue({
           code: 'custom',
           message: t('Site name must not exceed 128 characters'),
+        })
+      }
+    }),
+    group: z.string().superRefine((raw, ctx) => {
+      const value = raw.trim()
+      if (charCount(value) > GROUP_MAX_LENGTH) {
+        ctx.addIssue({
+          code: 'custom',
+          message: t('Group must not exceed 64 characters'),
+        })
+      } else if (value.includes(',')) {
+        // The receivable bill filters send groups as a comma-separated list.
+        ctx.addIssue({
+          code: 'custom',
+          message: t('Group must not contain commas'),
         })
       }
     }),
@@ -184,6 +202,7 @@ export function toThirdPartySiteFormValues(
 ): ThirdPartySiteFormValues {
   return {
     name: site.name,
+    group: site.group,
     type: site.type,
     base_url: site.base_url,
     remote_user_role: site.remote_user_role,
@@ -200,6 +219,7 @@ export function toThirdPartySitePayload(
 ): ThirdPartySitePayload {
   const payload: ThirdPartySitePayload = {
     name: values.name.trim(),
+    group: values.group.trim(),
     type: values.type.trim() as ThirdPartySitePayload['type'],
     base_url: values.base_url.trim(),
     remote_user_role:

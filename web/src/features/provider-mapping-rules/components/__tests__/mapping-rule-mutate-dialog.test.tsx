@@ -159,9 +159,9 @@ beforeEach(() => {
     success: true,
     data: {
       sites: [
-        { id: 3, name: 'Alpha', deleted: false, disabled: false },
-        { id: 4, name: 'Beta', deleted: false, disabled: false },
-        { id: 8, name: 'Gamma', deleted: true, disabled: false },
+        { id: 3, name: 'Alpha', group: '', deleted: false, disabled: false },
+        { id: 4, name: 'Beta', group: '', deleted: false, disabled: false },
+        { id: 8, name: 'Gamma', group: '', deleted: true, disabled: false },
       ],
       providers: [
         { id: 5, username: 'alice', disabled: false, payable_discount: 0.8 },

@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   earliestBillStartDate,
   getThirdPartySiteFormSchema,
+  toThirdPartySitePayload,
   type ThirdPartySiteFormValues,
 } from '../third-party-site-form'
 
@@ -29,6 +30,7 @@ const t = ((key: string) => key) as unknown as TFunction
 
 const values: ThirdPartySiteFormValues = {
   name: 'Alpha',
+  group: '',
   type: 'newapi',
   base_url: 'https://alpha.example.com',
   remote_user_role: 'admin',
@@ -90,5 +92,34 @@ describe('bill start date validation', () => {
     expect(startDateError(20250102, 20250101)).toBe(
       'Bill start date cannot be earlier than one year ago'
     )
+  })
+})
+
+describe('group', () => {
+  function groupError(group: string): string | undefined {
+    const result = getThirdPartySiteFormSchema(t, 'create').safeParse({
+      ...values,
+      group,
+    })
+    return result.error?.issues.find((issue) => issue.path[0] === 'group')
+      ?.message
+  }
+
+  it.each([
+    ['', undefined],
+    ['  华东  ', undefined],
+    ['组'.repeat(64), undefined],
+    [` ${'组'.repeat(64)} `, undefined],
+    ['𠀀'.repeat(64), undefined],
+    ['组'.repeat(65), 'Group must not exceed 64 characters'],
+    ['华东,华南', 'Group must not contain commas'],
+  ])('judges the group %j', (group, message) => {
+    expect(groupError(group)).toBe(message)
+  })
+
+  it('sends the group without the spaces around it', () => {
+    expect(
+      toThirdPartySitePayload({ ...values, group: '  华东  ' }, 'create')
+    ).toHaveProperty('group', '华东')
   })
 })

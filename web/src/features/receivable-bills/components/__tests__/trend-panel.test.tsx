@@ -34,7 +34,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAppQueryClient } from '@/lib/query-client'
 
 import * as billApi from '../../api'
-import type { ReceivableTrend } from '../../types'
+import type { ReceivableBillSite, ReceivableTrend } from '../../types'
 import { TrendPanel } from '../trend-panel'
 
 vi.mock('../../api')
@@ -92,17 +92,22 @@ function trend(patch: Partial<ReceivableTrend> = {}): ReceivableTrend {
   }
 }
 
-async function renderPanel(data: ReceivableTrend = trend()) {
+const SITES: ReceivableBillSite[] = [
+  { id: 1, name: 'Site A', group: '华东', deleted: false, disabled: false },
+  { id: 2, name: 'Site B', group: '华南', deleted: false, disabled: true },
+]
+
+async function renderPanel(
+  data: ReceivableTrend = trend(),
+  sites: ReceivableBillSite[] = SITES
+) {
   vi.mocked(billApi.getReceivableBillTrend).mockResolvedValue({
     success: true,
     data,
   })
   vi.mocked(billApi.listReceivableBillSites).mockResolvedValue({
     success: true,
-    data: [
-      { id: 1, name: 'Site A', deleted: false, disabled: false },
-      { id: 2, name: 'Site B', deleted: false, disabled: true },
-    ],
+    data: sites,
   })
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {}, initAsync: false })
@@ -344,6 +349,36 @@ describe('TrendPanel', () => {
     expect(
       screen.queryByRole('option', { name: /Site B/ })
     ).not.toBeInTheDocument()
+  })
+
+  it('offers each group of the enabled sites once in the group filter', async () => {
+    await renderPanel(trend(), [
+      ...SITES,
+      { id: 3, name: 'Site C', group: '', deleted: false, disabled: false },
+      { id: 4, name: 'Site D', group: '华东', deleted: true, disabled: false },
+    ])
+
+    await userEvent.click(await screen.findByRole('button', { name: /Group/ }))
+
+    await screen.findByRole('option', { name: '华东' })
+    expect(
+      screen.getAllByRole('option').map((option) => option.textContent)
+    ).toEqual(['华东'])
+  })
+
+  it('narrows the trend to the group picked', async () => {
+    await renderPanel()
+
+    await userEvent.click(await screen.findByRole('button', { name: /Group/ }))
+    await userEvent.click(await screen.findByRole('option', { name: '华东' }))
+
+    await waitFor(() =>
+      expect(billApi.getReceivableBillTrend).toHaveBeenLastCalledWith({
+        view: 'day',
+        date: 20261123,
+        site_groups: ['华东'],
+      })
+    )
   })
 
   it('shows how many points have no data', async () => {

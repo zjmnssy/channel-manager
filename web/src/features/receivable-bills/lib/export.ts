@@ -18,8 +18,36 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import type { ReceivableBillSite } from '../types'
+
 const REVOKE_DELAY_MS = 1000
 const INVALID_FILE_NAME_CHARS = /[/\\:*?"<>|]/g
+
+/**
+ * Names for the export file name: the sites picked in the site filter,
+ * narrowed to the sites of the picked groups (deleted and disabled sites
+ * included). An empty list makes the file name say all sites, so a group
+ * filter on its own still names its sites. When the two filters together
+ * match no site, the names of the picked sites are kept.
+ */
+export function exportSiteNames(
+  siteIds: string[],
+  groups: string[],
+  sites: Pick<ReceivableBillSite, 'id' | 'name' | 'group'>[]
+): string[] {
+  const pickedNames = siteIds.map(
+    (id) => sites.find((site) => String(site.id) === id)?.name ?? id
+  )
+  if (groups.length === 0) return pickedNames
+  const matching = sites
+    .filter(
+      (site) =>
+        groups.includes(site.group) &&
+        (siteIds.length === 0 || siteIds.includes(String(site.id)))
+    )
+    .map((site) => site.name)
+  return matching.length > 0 ? matching : pickedNames
+}
 
 function siteLabel(siteNames: string[], t: TFunction): string {
   if (siteNames.length === 0) return t('All Sites')

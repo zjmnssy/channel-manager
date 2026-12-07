@@ -43,6 +43,7 @@ export async function listReceivableBills(
       end_date: query.end_date,
       site_ids: joinQueryList(query.site_ids),
       statuses: joinQueryList(query.statuses),
+      site_groups: joinQueryList(query.site_groups),
     },
   })
   return res.data
@@ -56,6 +57,7 @@ export function exportReceivableBills(filter: DailyBillFilter): Promise<Blob> {
       end_date: filter.end_date,
       site_ids: joinQueryList(filter.site_ids),
       statuses: joinQueryList(filter.statuses),
+      site_groups: joinQueryList(filter.site_groups),
     },
     i18n.t('Failed to export bills')
   )
@@ -78,6 +80,7 @@ export async function getReceivableBillTrend(
       start_date: query.start_date,
       end_date: query.end_date,
       site_ids: joinQueryList(query.site_ids),
+      site_groups: joinQueryList(query.site_groups),
     },
   })
   return res.data

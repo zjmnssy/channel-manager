@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { isAxiosError } from 'axios'
 import { useEffect, useMemo } from 'react'
 import { useForm } from 'react-hook-form'
@@ -27,6 +27,7 @@ import { toast } from 'sonner'
 import { DatePicker } from '@/components/date-picker'
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
 import {
   Form,
   FormControl,
@@ -55,10 +56,15 @@ import {
   getServerErrorMessage,
 } from '@/lib/server-error-message'
 
-import { createThirdPartySite, updateThirdPartySite } from '../api'
+import {
+  createThirdPartySite,
+  listThirdPartySiteGroups,
+  updateThirdPartySite,
+} from '../api'
 import {
   SUCCESS_MESSAGES,
   THIRD_PARTY_SITES_QUERY_KEY,
+  THIRD_PARTY_SITE_GROUPS_QUERY_KEY,
   THIRD_PARTY_SITE_ROLE_OPTIONS,
   THIRD_PARTY_SITE_TYPE_OPTIONS,
 } from '../constants'
@@ -118,6 +124,21 @@ export function ThirdPartySiteMutateDialog(
   }, [props.open, props.currentRow, form])
 
   const today = beijingToday()
+
+  const groupsQuery = useQuery({
+    queryKey: THIRD_PARTY_SITE_GROUPS_QUERY_KEY,
+    queryFn: async () => {
+      const res = await listThirdPartySiteGroups()
+      if (!res.success) throw createServerError(res)
+      return res.data ?? []
+    },
+    enabled: props.open,
+  })
+  const groupItems = useMemo(
+    () =>
+      (groupsQuery.data ?? []).map((group) => ({ value: group, label: group })),
+    [groupsQuery.data]
+  )
 
   const typeItems = THIRD_PARTY_SITE_TYPE_OPTIONS.map((option) => ({
     value: option.value,
@@ -206,6 +227,31 @@ export function ThirdPartySiteMutateDialog(
                 <FormControl>
                   <Input {...field} autoComplete='off' />
                 </FormControl>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name='group'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Group')}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    options={groupItems}
+                    value={field.value}
+                    onValueChange={(value) => field.onChange(value ?? '')}
+                    placeholder={t('Select or enter a group')}
+                    emptyText={t('No matching groups')}
+                    allowCustomValue
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Used to filter sites by group in receivable bills. Leave empty for no group'
+                  )}
+                </FormDescription>
                 <FormMessage />
               </FormItem>
             )}

@@ -44,6 +44,7 @@ const baseBill: ReceivableBill = {
   site_id: 2,
   bill_date: 20261122,
   site_name: 'Site A',
+  site_group: '',
   site_base_url: 'https://a.example.com',
   quota: 61728394,
   quota_per_unit: 500000,

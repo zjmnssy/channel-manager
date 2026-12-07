@@ -93,9 +93,9 @@ async function renderUsages(
     success: true,
     data: {
       sites: [
-        { id: 3, name: 'Site A', deleted: false, disabled: false },
-        { id: 4, name: 'Site B', deleted: true, disabled: false },
-        { id: 5, name: 'Site C', deleted: false, disabled: true },
+        { id: 3, name: 'Site A', group: '', deleted: false, disabled: false },
+        { id: 4, name: 'Site B', group: '', deleted: true, disabled: false },
+        { id: 5, name: 'Site C', group: '', deleted: false, disabled: true },
       ],
       providers: [
         { id: 5, username: 'alice', disabled: false, payable_discount: 0.8 },

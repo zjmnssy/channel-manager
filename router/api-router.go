@@ -332,6 +332,7 @@ func SetApiRouter(router *gin.Engine) {
 		thirdPartySiteRoute.Use(middleware.AdminAuth())
 		{
 			thirdPartySiteRoute.GET("/", controller.GetThirdPartySites)
+			thirdPartySiteRoute.GET("/groups", controller.GetThirdPartySiteGroups)
 			thirdPartySiteRoute.POST("/", controller.CreateThirdPartySite)
 			thirdPartySiteRoute.PUT("/:id", controller.UpdateThirdPartySite)
 			thirdPartySiteRoute.DELETE("/:id", controller.DeleteThirdPartySite)

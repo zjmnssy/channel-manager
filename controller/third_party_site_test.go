@@ -142,6 +142,8 @@ func TestThirdPartySiteCreateValidation(t *testing.T) {
 		{name: "blank api key", overrides: map[string]any{"api_key": "   "}, key: "ApiKey is required", field: "api_key"},
 		{name: "missing api key", overrides: map[string]any{"api_key": nil}, key: "ApiKey is required", field: "api_key"},
 		{name: "long api key", overrides: map[string]any{"api_key": strings.Repeat("k", 4097)}, key: "ApiKey must not exceed 4096 characters", field: "api_key"},
+		{name: "group too long", overrides: map[string]any{"group": strings.Repeat("组", 65)}, key: "Group must not exceed 64 characters", field: "group"},
+		{name: "group with comma", overrides: map[string]any{"group": "华东,华南"}, key: "Group must not contain commas", field: "group"},
 		{name: "start date not a day", overrides: map[string]any{"bill_start_date": 20261131}, key: startKey, field: "bill_start_date"},
 		{name: "start date too short", overrides: map[string]any{"bill_start_date": 2026113}, key: startKey, field: "bill_start_date"},
 		{name: "start date negative", overrides: map[string]any{"bill_start_date": -1}, key: startKey, field: "bill_start_date"},
@@ -339,6 +341,66 @@ func TestThirdPartySiteUpdate(t *testing.T) {
 		assert.False(t, r.Success)
 		assert.Equal(t, "Invalid ID", r.MessageKey)
 	}
+}
+
+// 分组去掉首尾空格保存，编辑时提交空串即清空；分组列表只列未删除站点的非空分组，去重后按字节升序。
+func TestThirdPartySiteGroup(t *testing.T) {
+	db := setupThirdPartySiteTest(t)
+	create := func(name string, group any) model.ThirdPartySite {
+		t.Helper()
+		_, result := thirdPartySiteCall[model.ThirdPartySite](t, http.MethodPost, "/api/third_party_site/",
+			thirdPartySiteBody(t, map[string]any{"name": name, "group": group}), nil, CreateThirdPartySite)
+		require.True(t, result.Success, result.Message)
+		return result.Data
+	}
+	storedGroup := func(id int) string {
+		t.Helper()
+		var site model.ThirdPartySite
+		require.NoError(t, db.Unscoped().First(&site, id).Error)
+		return site.Group
+	}
+	listGroups := func() (string, thirdPartySiteResult[[]string]) {
+		return thirdPartySiteCall[[]string](t, http.MethodGet, "/api/third_party_site/groups", "", nil, GetThirdPartySiteGroups)
+	}
+
+	raw, empty := listGroups()
+	require.True(t, empty.Success, empty.Message)
+	assert.Contains(t, raw, `"data":[]`)
+
+	east := create("East", "  华东  ")
+	assert.Equal(t, "华东", east.Group)
+	assert.Equal(t, "华东", storedGroup(east.Id))
+	none := create("None", nil)
+	assert.Empty(t, storedGroup(none.Id))
+	longest := create("Longest", strings.Repeat("组", 64))
+	assert.Equal(t, strings.Repeat("组", 64), storedGroup(longest.Id))
+
+	target := fmt.Sprintf("/api/third_party_site/%d", east.Id)
+	params := gin.Params{{Key: "id", Value: strconv.Itoa(east.Id)}}
+	update := func(group any) thirdPartySiteResult[model.ThirdPartySite] {
+		_, result := thirdPartySiteCall[model.ThirdPartySite](t, http.MethodPut, target,
+			thirdPartySiteBody(t, map[string]any{"name": "East", "group": group}), params, UpdateThirdPartySite)
+		return result
+	}
+	moved := update("华南")
+	require.True(t, moved.Success, moved.Message)
+	assert.Equal(t, "华南", storedGroup(east.Id))
+	rejected := update("华南,华北")
+	assert.False(t, rejected.Success)
+	assert.Equal(t, "group", rejected.Field)
+	assert.Equal(t, "华南", storedGroup(east.Id))
+	cleared := update("")
+	require.True(t, cleared.Success, cleared.Message)
+	assert.Empty(t, storedGroup(east.Id))
+
+	create("A", "华东")
+	create("B", "华南")
+	create("C", "华东")
+	gone := create("Gone", "已删除的分组")
+	require.NoError(t, model.DeleteThirdPartySite(gone.Id))
+	_, groups := listGroups()
+	require.True(t, groups.Success, groups.Message)
+	assert.Equal(t, []string{"华东", "华南", strings.Repeat("组", 64)}, groups.Data)
 }
 
 func TestThirdPartySiteBillStartDate(t *testing.T) {

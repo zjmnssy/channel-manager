@@ -18,6 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 export const THIRD_PARTY_SITES_QUERY_KEY = ['third-party-sites'] as const
 
+// Under the site list key, so saving or deleting a site refreshes the groups too.
+export const THIRD_PARTY_SITE_GROUPS_QUERY_KEY = [
+  ...THIRD_PARTY_SITES_QUERY_KEY,
+  'groups',
+] as const
+
 export const THIRD_PARTY_SITE_TYPE_OPTIONS = [
   { value: 'newapi', labelKey: 'Native NewAPI' },
 ] as const

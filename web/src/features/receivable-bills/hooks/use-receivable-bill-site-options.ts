@@ -27,8 +27,9 @@ import { siteDisplayName } from '../lib/site-name'
 
 /**
  * Sites for the filters: `sites` keeps plain names, `options` marks a deleted
- * or disabled site. Pass `excludeDisabled` where a disabled site has nothing
- * to show, such as the trend chart.
+ * or disabled site, and `groupOptions` lists each group of those sites once.
+ * Pass `excludeDisabled` where a disabled site has nothing to show, such as
+ * the trend chart.
  */
 export function useReceivableBillSiteOptions(
   params: { excludeDisabled?: boolean } = {}
@@ -46,5 +47,10 @@ export function useReceivableBillSiteOptions(
     value: String(site.id),
     label: siteDisplayName(t, site.name, site),
   }))
-  return { sites, options }
+  const groupOptions = [
+    ...new Set(sites.map((site) => site.group).filter((group) => group !== '')),
+  ]
+    .sort()
+    .map((group) => ({ value: group, label: group }))
+  return { sites, options, groupOptions }
 }

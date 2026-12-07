@@ -39,6 +39,8 @@ export type ReceivableBill = {
   site_id: number
   bill_date: number // YYYYMMDD
   site_name: string
+  /** The site's current group, not one kept from the bill date; empty means none */
+  site_group: string
   site_base_url: string
   quota: number
   quota_per_unit: number
@@ -59,6 +61,7 @@ export type ReceivableBill = {
 export type ReceivableBillSite = {
   id: number
   name: string
+  group: string
   deleted: boolean
   disabled: boolean
 }
@@ -68,6 +71,8 @@ export type DailyBillFilter = {
   end_date: number
   site_ids?: number[]
   statuses?: ReceivableBillStatus[]
+  /** Bills of the sites now in one of these groups */
+  site_groups?: string[]
 }
 
 export type DailyBillQuery = DailyBillFilter & { p: number; page_size: number }
@@ -80,6 +85,8 @@ export type TrendQuery = {
   start_date?: number // month view
   end_date?: number
   site_ids?: number[]
+  /** Only the sites now in one of these groups */
+  site_groups?: string[]
 }
 
 export type TrendSeries = {

@@ -239,6 +239,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 
 	// router/api-router.go: /api/third_party_site
 	"GET /api/third_party_site/":             accessTokenSessionRule,
+	"GET /api/third_party_site/groups":       accessTokenSessionRule,
 	"POST /api/third_party_site/":            accessTokenSessionRule,
 	"PUT /api/third_party_site/:id":          accessTokenSessionRule,
 	"DELETE /api/third_party_site/:id":       accessTokenSessionRule,

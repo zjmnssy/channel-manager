@@ -23,6 +23,8 @@ export type ThirdPartySiteRemoteUserRole = 'admin' | 'common'
 export interface ThirdPartySite {
   id: number
   name: string
+  /** Group the site belongs to; empty means no group */
+  group: string
   type: string
   base_url: string
   remote_user_role: ThirdPartySiteRemoteUserRole
@@ -38,6 +40,7 @@ export interface ThirdPartySite {
 
 export interface ThirdPartySitePayload {
   name: string
+  group: string
   type: ThirdPartySiteType
   base_url: string
   remote_user_role: ThirdPartySiteRemoteUserRole

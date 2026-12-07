@@ -30,11 +30,13 @@ export const receivableBillsSearchSchema = z.object({
   trendStart: z.number().optional().catch(undefined),
   trendEnd: z.number().optional().catch(undefined),
   trendSites: z.array(z.string()).optional().catch([]),
+  trendGroups: z.array(z.string()).optional().catch([]),
   page: z.number().optional().catch(1),
   pageSize: z.number().optional().catch(10),
   start: z.number().optional().catch(undefined), // daily bills, YYYYMMDD
   end: z.number().optional().catch(undefined),
   sites: z.array(z.string()).optional().catch([]),
+  groups: z.array(z.string()).optional().catch([]),
   statuses: z
     .array(z.enum(['success', 'retrying', 'failed']))
     .optional()

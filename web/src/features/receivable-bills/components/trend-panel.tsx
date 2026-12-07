@@ -57,12 +57,14 @@ export function TrendPanel() {
   const startDate = search.trendStart ?? monthStart(today)
   const endDate = search.trendEnd ?? today
   const siteValues = search.trendSites ?? []
+  const groupValues = search.trendGroups ?? []
 
   const query: TrendQuery =
     view === 'day'
       ? { view, date }
       : { view, start_date: startDate, end_date: endDate }
   if (siteValues.length > 0) query.site_ids = siteValues.map(Number)
+  if (groupValues.length > 0) query.site_groups = groupValues
 
   const trendQuery = useQuery({
     queryKey: RECEIVABLE_BILL_QUERY_KEYS.trend(query),
@@ -150,6 +152,12 @@ export function TrendPanel() {
           options={sites.options}
           value={siteValues}
           onValueChange={(sites) => updateSearch({ trendSites: sites })}
+        />
+        <DataTableFacetedFilter
+          title={t('Group')}
+          options={sites.groupOptions}
+          value={groupValues}
+          onValueChange={(groups) => updateSearch({ trendGroups: groups })}
         />
       </div>
       {content}

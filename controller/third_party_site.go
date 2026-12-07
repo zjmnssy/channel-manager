@@ -23,6 +23,15 @@ func GetThirdPartySites(c *gin.Context) {
 	common.ApiSuccess(c, pageInfo)
 }
 
+func GetThirdPartySiteGroups(c *gin.Context) {
+	groups, err := model.ListThirdPartySiteGroups()
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, groups)
+}
+
 func CreateThirdPartySite(c *gin.Context) {
 	var input model.ThirdPartySiteInput
 	if err := common.DecodeJson(c.Request.Body, &input); err != nil {

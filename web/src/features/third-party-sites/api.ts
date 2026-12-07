@@ -35,6 +35,14 @@ export async function getThirdPartySites(params: {
   return res.data
 }
 
+/** The groups of the sites not deleted, each once and without the empty group */
+export async function listThirdPartySiteGroups(): Promise<
+  ApiResponse<string[]>
+> {
+  const res = await api.get('/api/third_party_site/groups')
+  return res.data
+}
+
 export async function createThirdPartySite(
   payload: ThirdPartySitePayload
 ): Promise<ApiResponse<ThirdPartySite>> {

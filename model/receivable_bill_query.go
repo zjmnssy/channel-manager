@@ -5,10 +5,11 @@ import (
 )
 
 // ReceivableBillFilter 是日账单列表和导出共用的筛选条件，日期为 YYYYMMDD，
-// SiteIDs 和 Statuses 为空时不筛选。
+// SiteIDs、SiteGroups 和 Statuses 为空时不筛选。SiteGroups 按站点此刻的分组筛选，含已删除站点。
 type ReceivableBillFilter struct {
 	StartDate, EndDate int
 	SiteIDs            []int
+	SiteGroups         []string
 	Statuses           []string
 }
 
@@ -17,6 +18,10 @@ func ListReceivableBills(filter ReceivableBillFilter, offset, limit int) ([]*Rec
 	query := DB.Model(&ReceivableBill{}).Where("bill_date >= ? AND bill_date <= ?", filter.StartDate, filter.EndDate)
 	if len(filter.SiteIDs) > 0 {
 		query = query.Where("site_id IN ?", filter.SiteIDs)
+	}
+	if len(filter.SiteGroups) > 0 {
+		groupSites := DB.Unscoped().Model(&ThirdPartySite{}).Select("id").Where("site_group IN ?", filter.SiteGroups)
+		query = query.Where("site_id IN (?)", groupSites)
 	}
 	if len(filter.Statuses) > 0 {
 		query = query.Where("status IN ?", filter.Statuses)
@@ -37,9 +42,11 @@ func ListReceivableBills(filter ReceivableBillFilter, offset, limit int) ([]*Rec
 }
 
 // ReceivableBillSiteOption 是账单筛选里的一个站点，Deleted 的站点仍可能有历史账单。
+// Group 是站点此刻的分组，空表示不分组。
 type ReceivableBillSiteOption struct {
 	Id      int    `json:"id"`
 	Name    string `json:"name"`
+	Group   string `json:"group"`
 	Deleted bool   `json:"deleted"`
 	// Disabled 表示站点未删除且已禁用。
 	Disabled bool `json:"disabled"`
@@ -48,12 +55,12 @@ type ReceivableBillSiteOption struct {
 // ListReceivableBillSiteOptions 返回包括已删除在内的所有站点，在线站点在前，再按 id 升序。
 func ListReceivableBillSiteOptions() ([]ReceivableBillSiteOption, error) {
 	var sites []ThirdPartySite
-	if err := DB.Unscoped().Select("id", "name", "deleted_at", "disabled_at").Order("id").Find(&sites).Error; err != nil {
+	if err := DB.Unscoped().Select("id", "name", "site_group", "deleted_at", "disabled_at").Order("id").Find(&sites).Error; err != nil {
 		return nil, err
 	}
 	options := make([]ReceivableBillSiteOption, len(sites))
 	for i, site := range sites {
-		options[i] = ReceivableBillSiteOption{Id: site.Id, Name: site.Name, Deleted: site.DeletedAt.Valid,
+		options[i] = ReceivableBillSiteOption{Id: site.Id, Name: site.Name, Group: site.Group, Deleted: site.DeletedAt.Valid,
 			Disabled: !site.DeletedAt.Valid && site.DisabledAt != 0}
 	}
 	slices.SortStableFunc(options, func(a, b ReceivableBillSiteOption) int {

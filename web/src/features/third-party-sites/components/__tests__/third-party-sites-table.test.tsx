@@ -49,6 +49,7 @@ import { ThirdPartySitesTable } from '../third-party-sites-table'
 const site: ThirdPartySite = {
   id: 5,
   name: 'Alpha',
+  group: '',
   type: 'newapi',
   base_url: 'https://alpha.example.com',
   remote_user_role: 'admin',
@@ -71,12 +72,16 @@ const clients: QueryClient[] = []
 let i18n: I18n
 
 async function renderPage(items: ThirdPartySite[] = [site], lng = 'en') {
-  const get = vi.spyOn(api, 'get').mockResolvedValue({
-    data: {
-      success: true,
-      data: { items, total: items.length, page: 1, page_size: 10 },
-    },
-  })
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) =>
+    url === '/api/third_party_site/groups'
+      ? { data: { success: true, data: [] } }
+      : {
+          data: {
+            success: true,
+            data: { items, total: items.length, page: 1, page_size: 10 },
+          },
+        }
+  )
   i18n = createInstance()
   await i18n.init({ lng, resources: {}, initAsync: false })
   const client = new QueryClient({
@@ -144,6 +149,7 @@ describe('ThirdPartySitesTable', () => {
     expect(await screen.findByText('Alpha')).toBeInTheDocument()
     for (const name of [
       'Name',
+      'Group',
       'Type',
       'Site Base URL',
       'Receivable Discount',
@@ -161,6 +167,15 @@ describe('ThirdPartySitesTable', () => {
     expect(screen.getByText('2026-11-01')).toBeInTheDocument()
     expect(screen.getByText('7')).toBeInTheDocument()
     expect(get).toHaveBeenCalledWith('/api/third_party_site/?p=1&page_size=10')
+  })
+
+  it('shows the group of a site and a dash for a site without one', async () => {
+    await renderPage([{ ...site, group: '华东' }, disabledSite])
+
+    const grouped = await screen.findByRole('row', { name: /Alpha/ })
+    expect(within(grouped).getByText('华东')).toBeInTheDocument()
+    const ungrouped = screen.getByRole('row', { name: /Beta/ })
+    expect(within(ungrouped).getByText('—')).toBeInTheDocument()
   })
 
   it('shows Common User for a common user site', async () => {

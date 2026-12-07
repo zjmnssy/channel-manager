@@ -28,7 +28,7 @@ import type { DailyBillFilter } from '../types'
 
 type ExportBillsButtonProps = {
   filter: DailyBillFilter
-  /** Names of the selected sites, used for the file name. */
+  /** Names of the sites the export holds, used for the file name. */
   siteNames: string[]
 }
 

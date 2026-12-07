@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,8 +27,10 @@ var ErrThirdPartySiteNotFound = errors.New("Site does not exist")
 var ErrThirdPartySiteDisabled = errors.New("The site is disabled")
 
 type ThirdPartySite struct {
-	Id           int    `json:"id"`
-	Name         string `json:"name" gorm:"size:128;not null"`
+	Id   int    `json:"id"`
+	Name string `json:"name" gorm:"size:128;not null"`
+	// Group 是站点所属分组，空表示不分组；应收账单按站点此刻的分组筛选。
+	Group        string `json:"group" gorm:"column:site_group;type:varchar(64);not null;default:''"`
 	Type         string `json:"type" gorm:"size:32;not null"`
 	BaseURL      string `json:"base_url" gorm:"column:base_url;size:1024;not null"`
 	RemoteUserID int    `json:"remote_user_id" gorm:"column:remote_user_id;not null"`
@@ -68,7 +71,9 @@ func ThirdPartySiteActive(id int) (bool, error) {
 }
 
 type ThirdPartySiteInput struct {
-	Name         string `json:"name"`
+	Name string `json:"name"`
+	// Group is trimmed; empty means no group. Editing always stores the group sent.
+	Group        string `json:"group"`
 	Type         string `json:"type"`
 	BaseURL      string `json:"base_url"`
 	RemoteUserID int    `json:"remote_user_id"`
@@ -155,6 +160,14 @@ func normalizeThirdPartySiteInput(input ThirdPartySiteInput, editing bool) (Thir
 	if nameLen > 128 {
 		return ThirdPartySiteInput{}, false, &ThirdPartySiteFieldError{Field: "name", Message: "Site name must not exceed 128 characters"}
 	}
+	group := strings.TrimSpace(input.Group)
+	if utf8.RuneCountInString(group) > 64 {
+		return ThirdPartySiteInput{}, false, &ThirdPartySiteFieldError{Field: "group", Message: "Group must not exceed 64 characters"}
+	}
+	// The receivable bill filters send groups as a comma-separated list.
+	if strings.Contains(group, ",") {
+		return ThirdPartySiteInput{}, false, &ThirdPartySiteFieldError{Field: "group", Message: "Group must not contain commas"}
+	}
 	if input.Type != ThirdPartySiteTypeNewAPI {
 		return ThirdPartySiteInput{}, false, &ThirdPartySiteFieldError{Field: "type", Message: "Unsupported site type"}
 	}
@@ -200,6 +213,7 @@ func normalizeThirdPartySiteInput(input ThirdPartySiteInput, editing bool) (Thir
 	}
 	return ThirdPartySiteInput{
 		Name:               name,
+		Group:              group,
 		Type:               input.Type,
 		BaseURL:            baseURL,
 		RemoteUserID:       input.RemoteUserID,
@@ -237,6 +251,17 @@ func GetThirdPartySites(startIdx int, num int) ([]*ThirdPartySite, int64, error)
 	return sites, total, nil
 }
 
+// ListThirdPartySiteGroups returns the groups of the sites that are not deleted, without
+// the empty group, each once in byte order.
+func ListThirdPartySiteGroups() ([]string, error) {
+	groups := []string{}
+	if err := DB.Model(&ThirdPartySite{}).Where("site_group <> ?", "").Distinct().Pluck("site_group", &groups).Error; err != nil {
+		return nil, err
+	}
+	slices.Sort(groups)
+	return groups, nil
+}
+
 func CreateThirdPartySite(input ThirdPartySiteInput) (*ThirdPartySite, error) {
 	normalized, _, err := normalizeThirdPartySiteInput(input, false)
 	if err != nil {
@@ -252,6 +277,7 @@ func CreateThirdPartySite(input ThirdPartySiteInput) (*ThirdPartySite, error) {
 	}
 	site := &ThirdPartySite{
 		Name:               normalized.Name,
+		Group:              normalized.Group,
 		Type:               normalized.Type,
 		BaseURL:            normalized.BaseURL,
 		RemoteUserID:       normalized.RemoteUserID,
@@ -301,6 +327,7 @@ func UpdateThirdPartySite(id int, input ThirdPartySiteInput) (*ThirdPartySite, e
 			site.BillStartDate = normalized.BillStartDate
 		}
 		site.Name = normalized.Name
+		site.Group = normalized.Group
 		site.Type = normalized.Type
 		oldBaseURL := site.BaseURL
 		site.BaseURL = normalized.BaseURL
@@ -310,7 +337,7 @@ func UpdateThirdPartySite(id int, input ThirdPartySiteInput) (*ThirdPartySite, e
 		}
 		site.ReceivableDiscount = normalized.ReceivableDiscount
 		site.UpdatedTime = common.GetTimestamp()
-		columns := []string{"name", "type", "base_url", "remote_user_id", "remote_user_role", "receivable_discount", "bill_start_date", "updated_time"}
+		columns := []string{"name", "site_group", "type", "base_url", "remote_user_id", "remote_user_role", "receivable_discount", "bill_start_date", "updated_time"}
 		if !keepApiKey {
 			site.ApiKey = normalized.ApiKey
 			columns = append(columns, "api_key")

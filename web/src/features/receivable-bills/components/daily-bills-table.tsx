@@ -34,6 +34,7 @@ import { listReceivableBills } from '../api'
 import { BILL_STATUS_OPTIONS, RECEIVABLE_BILL_QUERY_KEYS } from '../constants'
 import { useReceivableBillSiteOptions } from '../hooks/use-receivable-bill-site-options'
 import { beijingToday, monthStart } from '../lib/bill-date'
+import { exportSiteNames } from '../lib/export'
 import type { DailyBillQuery } from '../types'
 import { BillDateRangePicker } from './bill-date-range-picker'
 import { useDailyBillsColumns } from './daily-bills-columns'
@@ -61,6 +62,7 @@ export function DailyBillsTable() {
   const startDate = search.start ?? monthStart(today)
   const endDate = search.end ?? today
   const siteValues = search.sites ?? []
+  const groupValues = search.groups ?? []
   const statusValues = search.statuses ?? []
 
   const query: DailyBillQuery = {
@@ -70,6 +72,7 @@ export function DailyBillsTable() {
     end_date: endDate,
     site_ids: siteValues.map(Number),
     statuses: statusValues,
+    site_groups: groupValues,
   }
 
   const { data, isLoading, isFetching } = useQuery({
@@ -116,6 +119,7 @@ export function DailyBillsTable() {
     search.start !== undefined ||
     search.end !== undefined ||
     siteValues.length > 0 ||
+    groupValues.length > 0 ||
     statusValues.length > 0
 
   return (
@@ -142,11 +146,9 @@ export function DailyBillsTable() {
                 site_ids:
                   siteValues.length > 0 ? siteValues.map(Number) : undefined,
                 statuses: statusValues.length > 0 ? statusValues : undefined,
+                site_groups: groupValues.length > 0 ? groupValues : undefined,
               }}
-              siteNames={siteValues.map(
-                (id) =>
-                  sites.sites.find((site) => String(site.id) === id)?.name ?? id
-              )}
+              siteNames={exportSiteNames(siteValues, groupValues, sites.sites)}
             />
           }
           onReset={() =>
@@ -154,6 +156,7 @@ export function DailyBillsTable() {
               start: undefined,
               end: undefined,
               sites: undefined,
+              groups: undefined,
               statuses: undefined,
             })
           }
@@ -170,6 +173,12 @@ export function DailyBillsTable() {
                 options={sites.options}
                 value={siteValues}
                 onValueChange={(sites) => updateFilters({ sites })}
+              />
+              <DataTableFacetedFilter
+                title={t('Group')}
+                options={sites.groupOptions}
+                value={groupValues}
+                onValueChange={(groups) => updateFilters({ groups })}
               />
               <DataTableFacetedFilter
                 title={t('Sync Result')}

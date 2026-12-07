@@ -770,6 +770,12 @@ func receivableRowKeys(items []map[string]any) []string {
 	return keys
 }
 
+// receivableSetSiteGroup 直接改站点分组，已删除的站点也改。
+func receivableSetSiteGroup(t *testing.T, db *gorm.DB, siteID int, group string) {
+	t.Helper()
+	require.NoError(t, db.Unscoped().Model(&model.ThirdPartySite{}).Where("id = ?", siteID).Update("site_group", group).Error)
+}
+
 // receivableSeedListBills 写入列表和导出测试共用的数据：A 站 1122 成功、1121 重试中、1031 成功，已删除的 B 站 1122 失败。
 func receivableSeedListBills(t *testing.T, db *gorm.DB) (siteA, siteB *model.ThirdPartySite) {
 	t.Helper()
@@ -817,6 +823,27 @@ func TestReceivableBillList(t *testing.T) {
 		assert.NotContains(t, response.Body.String(), secret)
 	}
 
+	// 分组按站点此刻的分组显示和筛选，已删除站点的账单也能按分组筛出来。
+	receivableSetSiteGroup(t, db, siteA.Id, "华东")
+	receivableSetSiteGroup(t, db, siteB.Id, "华南")
+	_, items = receivableListOf(t, list("start_date=20261101&end_date=20261123"))
+	require.Equal(t, []string{a1122, b1122, a1121}, receivableRowKeys(items))
+	assert.Equal(t, []any{"华东", "华南", "华东"}, lo.Map(items, func(item map[string]any, _ int) any { return item["site_group"] }))
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"site_groups=" + url.QueryEscape("华南"), []string{b1122}},
+		{"site_groups=" + url.QueryEscape("华东,华南"), []string{a1122, b1122, a1121}},
+		{"site_groups=" + url.QueryEscape("华东") + "&site_ids=" + strconv.Itoa(siteB.Id), []string{}},
+		{"site_groups=" + url.QueryEscape("华东") + "&statuses=success", []string{a1122}},
+		{"site_groups=" + url.QueryEscape("不存在"), []string{}},
+	} {
+		total, items := receivableListOf(t, list("start_date=20261101&end_date=20261123&"+tc.query))
+		assert.Equal(t, len(tc.want), total, tc.query)
+		assert.Equal(t, tc.want, receivableRowKeys(items), tc.query)
+	}
+
 	_, items = receivableListOf(t, list("start_date=20261101&end_date=20261123&site_ids="+strconv.Itoa(siteB.Id)))
 	assert.Equal(t, []string{b1122}, receivableRowKeys(items))
 	_, items = receivableListOf(t, list("start_date=20261101&end_date=20261123&statuses=success,failed"))
@@ -831,6 +858,8 @@ func TestReceivableBillList(t *testing.T) {
 		"start_date=20261124&end_date=20261123",
 		"start_date=20261101&end_date=20261123&site_ids=x",
 		"start_date=20261101&end_date=20261123&statuses=ok",
+		"start_date=20261101&end_date=20261123&site_groups=" + url.QueryEscape("华东,"),
+		"start_date=20261101&end_date=20261123&site_groups=" + url.QueryEscape(","),
 	} {
 		reply := receivableReplyOf(t, list(query))
 		assert.False(t, reply.Success, query)
@@ -851,6 +880,8 @@ func TestReceivableBillSiteOptions(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, model.DeleteThirdPartySite(siteE.Id)) // 禁用后又删除：按已删除处理
+	receivableSetSiteGroup(t, db, siteA.Id, "华东")
+	receivableSetSiteGroup(t, db, siteB.Id, "华南")
 
 	response := receivableRequest(t, http.MethodGet, "/api/receivable_bill/sites", nil, nil, GetReceivableBillSites)
 	reply := receivableReplyOf(t, response)
@@ -859,8 +890,8 @@ func TestReceivableBillSiteOptions(t *testing.T) {
 	require.NoError(t, common.Unmarshal(reply.Data, &options))
 	// 在线站点在前，已删除的在后
 	assert.Equal(t, []model.ReceivableBillSiteOption{
-		{Id: siteA.Id, Name: siteA.Name}, {Id: siteC.Id, Name: siteC.Name}, {Id: siteD.Id, Name: siteD.Name, Disabled: true},
-		{Id: siteB.Id, Name: siteB.Name, Deleted: true}, {Id: siteE.Id, Name: siteE.Name, Deleted: true},
+		{Id: siteA.Id, Name: siteA.Name, Group: "华东"}, {Id: siteC.Id, Name: siteC.Name}, {Id: siteD.Id, Name: siteD.Name, Disabled: true},
+		{Id: siteB.Id, Name: siteB.Name, Group: "华南", Deleted: true}, {Id: siteE.Id, Name: siteE.Name, Deleted: true},
 	}, options)
 	assert.NotContains(t, response.Body.String(), "api_key")
 	assert.NotContains(t, response.Body.String(), "remote-access-token")
@@ -1214,6 +1245,45 @@ func TestReceivableBillTrendHidesDisabledSites(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[int]bool{live.Id: false}, seriesOf(mixed))
 	assert.Equal(t, 18, mixed.MissingCount)
+
+	// 按分组筛选只是先收窄候选站点，禁用站点仍不显示、不计缺失；与 site_ids 取交集。
+	receivableSetSiteGroup(t, db, live.Id, "华东")
+	receivableSetSiteGroup(t, db, frozen.Id, "华东")
+	receivableSetSiteGroup(t, db, gone.Id, "华南")
+	east, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "day", Date: 20261122, SiteGroups: []string{"华东"}}, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{live.Id: false}, seriesOf(east))
+	assert.Equal(t, 18, east.MissingCount)
+	eastMonth, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "month", StartDate: 20261121, EndDate: 20261123, SiteGroups: []string{"华东"}}, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{live.Id: false}, seriesOf(eastMonth))
+	south, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "month", StartDate: 20261121, EndDate: 20261123, SiteGroups: []string{"华南"}}, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{gone.Id: true}, seriesOf(south))
+	both, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{View: "day", Date: 20261122, SiteGroups: []string{"华东", "华南"}}, now)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{live.Id: false, gone.Id: true}, seriesOf(both))
+	for _, query := range []service.ReceivableTrendQuery{
+		{View: "day", Date: 20261122, SiteGroups: []string{"华东"}, SiteIDs: []int{gone.Id}},
+		{View: "day", Date: 20261122, SiteGroups: []string{"无此分组"}},
+	} {
+		trend, err := service.BuildReceivableBillTrend(query, now)
+		require.NoError(t, err)
+		assert.Empty(t, trend.Series, query)
+		assert.Zero(t, trend.MissingCount, query)
+	}
+
+	trendRequest := func(query string) receivableReply {
+		return receivableReplyOf(t, receivableRequest(t, http.MethodGet, "/api/receivable_bill/trend?view=day&date=20261122&"+query, nil, nil, GetReceivableBillTrend))
+	}
+	reply := trendRequest("site_groups=" + url.QueryEscape("华南"))
+	require.True(t, reply.Success, string(reply.Data))
+	var southReply service.ReceivableTrend
+	require.NoError(t, common.Unmarshal(reply.Data, &southReply))
+	assert.Equal(t, map[int]bool{gone.Id: true}, seriesOf(&southReply))
+	reply = trendRequest("site_groups=" + url.QueryEscape("华东,"))
+	assert.False(t, reply.Success)
+	assert.Equal(t, "Invalid parameters", reply.MessageKey)
 }
 
 func TestReceivableBillExport(t *testing.T) {
@@ -1276,6 +1346,14 @@ func TestReceivableBillExport(t *testing.T) {
 	assert.Equal(t, "Success", rows[1][5])
 	assert.Equal(t, "The site has been deleted", rows[2][6])
 	assert.Equal(t, "Site request failed: HTTP 502", rows[3][6])
+
+	// 导出沿用分组筛选，但不加分组列。
+	receivableSetSiteGroup(t, db, siteA.Id, "华东")
+	_, rows = rowsOf(export("start_date=20261101&end_date=20261123&site_groups="+url.QueryEscape("华东"), "zh-CN"))
+	require.Len(t, rows, 3)
+	assert.Equal(t, []string{"账单日期", "站点名称", "金额(折前)($)", "应收折扣", "应收金额($)", "同步结果", "失败原因", "同步时间"}, rows[0])
+	assert.Equal(t, []string{siteA.Name, siteA.Name}, []string{rows[1][1], rows[2][1]})
+	assert.Equal(t, []string{"2026-11-22", "2026-11-21"}, []string{rows[1][0], rows[2][0]})
 
 	// An empty result still downloads a file that holds only the header.
 	_, rows = rowsOf(export("start_date=20261101&end_date=20261123&statuses=success&site_ids="+strconv.Itoa(siteB.Id), "zh-CN"))

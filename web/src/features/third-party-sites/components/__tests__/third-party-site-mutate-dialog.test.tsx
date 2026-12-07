@@ -33,6 +33,7 @@ import {
   it,
   vi,
   type Mock,
+  type MockInstance,
 } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -47,6 +48,7 @@ type User = ReturnType<typeof userEvent.setup>
 const row: ThirdPartySite = {
   id: 5,
   name: 'Alpha',
+  group: '',
   type: 'newapi',
   base_url: 'https://alpha.example.com',
   remote_user_role: 'admin',
@@ -74,6 +76,7 @@ const cacheText = (client: QueryClient) =>
 
 let client: QueryClient
 let onOpenChange: Mock<(open: boolean) => void>
+let get: MockInstance<typeof api.get>
 
 function wrap(open: boolean, currentRow?: ThirdPartySite) {
   return (
@@ -115,6 +118,9 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-11-26T04:00:00Z'))
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   onOpenChange = vi.fn()
+  get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({ data: { success: true, data: [] } })
 })
 
 afterEach(() => {
@@ -139,6 +145,7 @@ describe('ThirdPartySiteMutateDialog', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     expect(post).toHaveBeenCalledWith('/api/third_party_site/', {
       name: 'Alpha',
+      group: '',
       type: 'newapi',
       base_url: 'https://alpha.example.com',
       remote_user_role: 'admin',
@@ -161,6 +168,7 @@ describe('ThirdPartySiteMutateDialog', () => {
 
   it.each([
     ['Name', '   ', 'Site name is required'],
+    ['Group', '华东,华南', 'Group must not contain commas'],
     ['Site Base URL', 'https://example.com/?', baseUrlMessage],
     ['Site Base URL', 'ftp://example.com', baseUrlMessage],
     ['Remote User ID', '0', userIdMessage],
@@ -254,6 +262,71 @@ describe('ThirdPartySiteMutateDialog', () => {
 
     await waitFor(() => expect(post).toHaveBeenCalled())
     expect(post.mock.calls[0][1]).toHaveProperty('remote_user_role', 'common')
+  })
+
+  it('creates a site in a new group typed with spaces around it', async () => {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: createdSite },
+    })
+    const user = userEvent.setup()
+    render(wrap(true))
+
+    await fillCreateForm(user, { Group: '  华北  ' })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    expect(post.mock.calls[0][1]).toHaveProperty('group', '华北')
+  })
+
+  it('lists the existing groups and creates the site in the one picked', async () => {
+    get.mockResolvedValue({ data: { success: true, data: ['华东', '华南'] } })
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: createdSite },
+    })
+    const user = userEvent.setup()
+    render(wrap(true))
+
+    await fillCreateForm(user)
+    await user.click(screen.getByRole('combobox', { name: 'Group' }))
+    expect(
+      await screen.findByRole('option', { name: '华东' })
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: '华南' }))
+    expect(screen.getByRole('combobox', { name: 'Group' })).toHaveValue('华南')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(post).toHaveBeenCalled())
+    expect(post.mock.calls[0][1]).toHaveProperty('group', '华南')
+    expect(get).toHaveBeenCalledWith('/api/third_party_site/groups')
+  })
+
+  it('says in the site language when no group matches what was typed', async () => {
+    get.mockResolvedValue({ data: { success: true, data: ['华东', '华南'] } })
+    const user = userEvent.setup()
+    render(wrap(true))
+
+    await fillCreateForm(user)
+    const group = screen.getByRole('combobox', { name: 'Group' })
+    await user.click(group)
+    await user.type(group, '华中')
+
+    expect(await screen.findByText('No matching groups')).toBeInTheDocument()
+  })
+
+  it('clears the group of a site when the field is emptied on edit', async () => {
+    const put = vi.spyOn(api, 'put').mockResolvedValue({
+      data: { success: true, data: row },
+    })
+    const user = userEvent.setup()
+    render(wrap(true, { ...row, group: '华东' }))
+
+    const group = screen.getByRole('combobox', { name: 'Group' })
+    expect(group).toHaveValue('华东')
+    await user.clear(group)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0][1]).toHaveProperty('group', '')
   })
 
   it('prefills the stored user role when editing', async () => {
@@ -357,6 +430,7 @@ describe('ThirdPartySiteMutateDialog', () => {
     expect(url).toBe('/api/third_party_site/5')
     expect(payload).toEqual({
       name: 'Alpha',
+      group: '',
       type: 'newapi',
       base_url: 'https://alpha.example.com',
       remote_user_role: 'admin',
@@ -504,12 +578,15 @@ describe('ThirdPartySiteMutateDialog', () => {
 
   it('starts clean after closing, including after an edit', async () => {
     const user = userEvent.setup()
-    const view = render(wrap(true, row))
+    const view = render(wrap(true, { ...row, group: '华东' }))
     view.rerender(wrap(false))
     view.rerender(wrap(true))
 
     expect(screen.getByLabelText('Name')).toHaveValue(
       THIRD_PARTY_SITE_FORM_DEFAULTS.name
+    )
+    expect(screen.getByLabelText('Group')).toHaveValue(
+      THIRD_PARTY_SITE_FORM_DEFAULTS.group
     )
     expect(screen.getByLabelText('Site Base URL')).toHaveValue(
       THIRD_PARTY_SITE_FORM_DEFAULTS.base_url

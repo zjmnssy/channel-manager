@@ -20,7 +20,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { exportReceivableBills } from '../api'
+import {
+  exportReceivableBills,
+  getReceivableBillTrend,
+  listReceivableBills,
+} from '../api'
 
 vi.mock('@/lib/api', () => ({ api: { get: vi.fn() } }))
 
@@ -50,5 +54,57 @@ describe('exportReceivableBills', () => {
     await expect(exportReceivableBills(filter)).rejects.toThrow(
       'Invalid parameters'
     )
+  })
+})
+
+describe('group filters', () => {
+  beforeEach(() => {
+    vi.mocked(api.get).mockReset()
+  })
+
+  it('sends the groups of the daily bills as one comma-separated parameter', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { success: true } })
+
+    await listReceivableBills({
+      ...filter,
+      p: 1,
+      page_size: 10,
+      site_groups: ['华东', '华南'],
+    })
+
+    expect(api.get).toHaveBeenCalledWith('/api/receivable_bill/daily', {
+      params: expect.objectContaining({ site_groups: '华东,华南' }),
+    })
+  })
+
+  it('sends the groups of an export as one comma-separated parameter', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: new Blob(['xlsx']) })
+
+    await exportReceivableBills({ ...filter, site_groups: ['华东', '华南'] })
+
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/receivable_bill/daily/export',
+      expect.objectContaining({
+        params: expect.objectContaining({ site_groups: '华东,华南' }),
+      })
+    )
+  })
+
+  it('sends the groups of the trend and leaves the parameter out without groups', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { success: true } })
+
+    await getReceivableBillTrend({
+      view: 'day',
+      date: 20261123,
+      site_groups: ['华东', '华南'],
+    })
+    await getReceivableBillTrend({ view: 'day', date: 20261123 })
+
+    expect(api.get).toHaveBeenNthCalledWith(1, '/api/receivable_bill/trend', {
+      params: expect.objectContaining({ site_groups: '华东,华南' }),
+    })
+    expect(api.get).toHaveBeenNthCalledWith(2, '/api/receivable_bill/trend', {
+      params: { view: 'day', date: 20261123 },
+    })
   })
 })

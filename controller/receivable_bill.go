@@ -15,18 +15,19 @@ import (
 )
 
 // receivableBillView 是一行日账单的接口形态：账单字段加上由 last_error 解析出的错误，
-// 以及只有成功的行才有的金额（折前）和应收金额（金额 × 应收折扣）。
+// 以及只有成功的行才有的金额（折前）和应收金额（金额 × 应收折扣）。SiteGroup 是站点此刻的分组。
 type receivableBillView struct {
 	model.ReceivableBill
 	Amount           *string         `json:"amount"`
 	ReceivableAmount *string         `json:"receivable_amount"`
 	Error            *common.Message `json:"error"`
+	SiteGroup        string          `json:"site_group"`
 	SiteDeleted      bool            `json:"site_deleted"`
 	SiteDisabled     bool            `json:"site_disabled"`
 }
 
 func newReceivableBillView(bill *model.ReceivableBill, site model.ReceivableBillSiteOption) receivableBillView {
-	view := receivableBillView{ReceivableBill: *bill, SiteDeleted: site.Deleted, SiteDisabled: site.Disabled}
+	view := receivableBillView{ReceivableBill: *bill, SiteGroup: site.Group, SiteDeleted: site.Deleted, SiteDisabled: site.Disabled}
 	if bill.Status == model.ReceivableBillStatusSuccess {
 		amount := model.ReceivableAmount(bill.Quota, bill.QuotaPerUnit).StringFixed(6)
 		receivable := model.ReceivableAmountAfterDiscount(bill.Quota, bill.QuotaPerUnit, bill.ReceivableDiscount).StringFixed(6)
@@ -57,6 +58,21 @@ func parseReceivableIDList(raw string, minID int) ([]int, bool) {
 	return ids, true
 }
 
+// parseReceivableGroupList 解析逗号分隔的分组列表（site_groups），空串返回 nil，含空的一段时返回 false。
+func parseReceivableGroupList(raw string) ([]string, bool) {
+	if raw == "" {
+		return nil, true
+	}
+	var groups []string
+	for part := range strings.SplitSeq(raw, ",") {
+		if part == "" {
+			return nil, false
+		}
+		groups = append(groups, part)
+	}
+	return groups, true
+}
+
 // parseReceivableDateRange 读取并校验 start_date、end_date（有效的 YYYYMMDD 且 start <= end），不合法时已回复错误并返回 false。
 func parseReceivableDateRange(c *gin.Context) (startDate, endDate int, ok bool) {
 	startDate, startErr := strconv.Atoi(c.Query("start_date"))
@@ -85,6 +101,12 @@ func parseReceivableBillFilter(c *gin.Context) (model.ReceivableBillFilter, bool
 		return filter, false
 	}
 	filter.SiteIDs = siteIDs
+	siteGroups, ok := parseReceivableGroupList(c.Query("site_groups"))
+	if !ok {
+		common.ApiErrorT(c, "Invalid parameters")
+		return filter, false
+	}
+	filter.SiteGroups = siteGroups
 	if statuses := c.Query("statuses"); statuses != "" {
 		valid := []string{model.ReceivableBillStatusSuccess, model.ReceivableBillStatusRetrying, model.ReceivableBillStatusFailed}
 		for part := range strings.SplitSeq(statuses, ",") {
@@ -142,12 +164,17 @@ func GetReceivableBillTrend(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
+	siteGroups, ok := parseReceivableGroupList(c.Query("site_groups"))
+	if !ok {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
 	// A date that is not a number stays 0, which the service rejects with the other bad dates.
 	date, _ := strconv.Atoi(c.Query("date"))
 	startDate, _ := strconv.Atoi(c.Query("start_date"))
 	endDate, _ := strconv.Atoi(c.Query("end_date"))
 	trend, err := service.BuildReceivableBillTrend(service.ReceivableTrendQuery{
-		View: c.Query("view"), Date: date, StartDate: startDate, EndDate: endDate, SiteIDs: siteIDs,
+		View: c.Query("view"), Date: date, StartDate: startDate, EndDate: endDate, SiteIDs: siteIDs, SiteGroups: siteGroups,
 	}, time.Now())
 	if errors.Is(err, service.ErrReceivableTrendInvalidQuery) || errors.Is(err, service.ErrReceivableTrendRangeTooLong) {
 		common.ApiErrorT(c, err.Error())

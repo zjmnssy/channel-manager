@@ -74,6 +74,14 @@ func authHelper(c *gin.Context, minRole int, auditWrites bool) {
 		abortWithWebMessage(c, http.StatusUnauthorized, "AUTH_USER_DISABLED", common.NewMessage("User has been banned"))
 		return
 	}
+	// ValidateLoginSession has checked a browser session of a provider
+	// sub-account against its parent; an access token is checked here.
+	if useAccessToken {
+		if err := service.ValidateSubAccountParent(user); err != nil {
+			writeDashboardAuthError(c, err)
+			return
+		}
+	}
 	if user.Role < minRole {
 		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
 		return
@@ -150,11 +158,18 @@ func TryUserAuth() func(c *gin.Context) {
 			credentialKind = dashboardCredentialUnmatched
 		}
 		// Optional authentication never elevates a token beyond its grant: a
-		// token the route would reject leaves the request anonymous.
+		// token the route would reject leaves the request anonymous, and so
+		// does a provider sub-account's token while its parent is unavailable.
+		// Failing to read the parent refuses the request.
 		var lookup *accessTokenLookup
 		if credentialKind == dashboardCredentialPAT {
 			lookup = requestAccessTokenLookup(c)
-			if user.Status != common.UserStatusEnabled || !enforceAccessTokenRoute(c, lookup, false) {
+			parentErr := service.ValidateSubAccountParent(user)
+			if parentErr != nil && !errors.Is(parentErr, service.ErrSubAccountParentUnavailable) {
+				writeDashboardAuthError(c, parentErr)
+				return
+			}
+			if user.Status != common.UserStatusEnabled || parentErr != nil || !enforceAccessTokenRoute(c, lookup, false) {
 				credentialKind = dashboardCredentialUnmatched
 			}
 		}
@@ -174,14 +189,15 @@ func UserAuth() func(c *gin.Context) {
 	}
 }
 
-// ChannelSupplierAuth admits channel suppliers and administrators to the routes
-// opened to suppliers: channel management, where each route's permission and
-// handler confine suppliers to their own channels, and the group reads it
-// needs. Writes are audited as under AdminAuth. Suppliers must use a dashboard
-// session; access tokens, legacy ones included, are rejected.
+// ChannelSupplierAuth admits channel suppliers, their provider sub-accounts
+// and administrators to the routes opened to suppliers: channel management,
+// where each route's permission and handler confine suppliers to their own
+// channels, and the group reads it needs. Writes are audited as under
+// AdminAuth. Suppliers and sub-accounts must use a dashboard session; access
+// tokens, legacy ones included, are rejected.
 func ChannelSupplierAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
-		authHelper(c, common.RoleChannelSupplierUser, true)
+		authHelper(c, common.RoleSupplierSubAccountUser, true)
 	}
 }
 
@@ -511,6 +527,21 @@ func RequireRootOr(roles ...int) func(c *gin.Context) {
 	}
 }
 
+// RequireExactRole limits a route behind a lower gate, such as
+// ChannelSupplierAuth, to the listed roles and rejects every other one as
+// RootAuth does, root users included. It guards what only those roles do for
+// themselves, such as a channel supplier managing its sub-accounts, where a
+// higher role must not act in their place.
+func RequireExactRole(roles ...int) func(c *gin.Context) {
+	return func(c *gin.Context) {
+		if slices.Contains(roles, c.GetInt("role")) {
+			c.Next()
+			return
+		}
+		abortWithWebMessage(c, http.StatusForbidden, "AUTH_INSUFFICIENT_PRIVILEGE", common.NewMessage("Unauthorized, insufficient privileges"))
+	}
+}
+
 func WssAuth(c *gin.Context) {
 
 }
@@ -604,7 +635,16 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 			c.Abort()
 			return
 		}
-		if userCache.Status != common.UserStatusEnabled {
+		// A provider sub-account's key stops working while its parent is
+		// unavailable, as a banned user's does.
+		parentErr := service.ValidateSubAccountParent(userCache)
+		if parentErr != nil && !errors.Is(parentErr, service.ErrSubAccountParentUnavailable) {
+			common.SysLog(common.LogText("TokenAuthReadOnly parent account check failed for user %d: %v", token.UserId, parentErr))
+			common.ApiErrorStatus(c, http.StatusInternalServerError, errors.New(common.TranslateMessage(c, i18n.MsgDatabaseError)))
+			c.Abort()
+			return
+		}
+		if userCache.Status != common.UserStatusEnabled || parentErr != nil {
 			common.ApiErrorStatus(c, http.StatusForbidden, errors.New(common.TranslateMessage(c, i18n.MsgAuthUserBanned)))
 			c.Abort()
 			return
@@ -703,7 +743,16 @@ func TokenAuth() func(c *gin.Context) {
 				common.TranslateMessage(c, i18n.MsgDatabaseError))
 			return
 		}
-		userEnabled := userCache.Status == common.UserStatusEnabled
+		// A provider sub-account's key stops working while its parent is
+		// unavailable, as a banned user's does.
+		parentErr := service.ValidateSubAccountParent(userCache)
+		if parentErr != nil && !errors.Is(parentErr, service.ErrSubAccountParentUnavailable) {
+			common.SysLog(common.LogText("TokenAuth parent account check failed for user %d: %v", token.UserId, parentErr))
+			abortWithOpenAiMessage(c, http.StatusInternalServerError,
+				common.TranslateMessage(c, i18n.MsgDatabaseError))
+			return
+		}
+		userEnabled := userCache.Status == common.UserStatusEnabled && parentErr == nil
 		if !userEnabled {
 			abortWithOpenAiMessage(c, http.StatusForbidden, common.TranslateMessage(c, i18n.MsgAuthUserBanned))
 			return

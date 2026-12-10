@@ -56,3 +56,13 @@ export function useIsPlatformFinance(): boolean {
     useAuthStore((state) => state.auth.user?.role) === ROLE.PLATFORM_FINANCE
   )
 }
+
+/**
+ * Check if the current user is a provider sub-account, whose pages show only
+ * its own channels and bills
+ */
+export function useIsSupplierSubAccount(): boolean {
+  return (
+    useAuthStore((state) => state.auth.user?.role) === ROLE.SUPPLIER_SUB_ACCOUNT
+  )
+}

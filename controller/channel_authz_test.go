@@ -98,31 +98,39 @@ func TestChannelHasSensitiveChanges(t *testing.T) {
 
 func TestClearChannelReadOnlyFields(t *testing.T) {
 	channel := PatchChannel{Channel: model.Channel{
-		CreatedTime:        11,
-		TestTime:           22,
-		ResponseTime:       33,
-		Balance:            44.5,
-		BalanceUpdatedTime: 55,
-		UsedQuota:          66,
-		CreatorUserId:      77,
-		CreatorRole:        5,
-		CreatorUsername:    "someone",
-		Models:             "gpt-4o",
-		Group:              "default",
+		CreatedTime:           11,
+		TestTime:              22,
+		ResponseTime:          33,
+		Balance:               44.5,
+		BalanceUpdatedTime:    55,
+		UsedQuota:             66,
+		CreatorUserId:         77,
+		CreatorRole:           5,
+		CreatorUsername:       "someone",
+		CreatorParentUserId:   88,
+		CreatorParentUsername: "provider",
+		ReadOnly:              true,
+		SubAccountFrozen:      true,
+		Models:                "gpt-4o",
+		Group:                 "default",
 	}}
 
 	clearChannelReadOnlyFields(&channel, map[string]any{
-		"created_time":         channel.CreatedTime,
-		"test_time":            channel.TestTime,
-		"response_time":        channel.ResponseTime,
-		"balance":              channel.Balance,
-		"balance_updated_time": channel.BalanceUpdatedTime,
-		"used_quota":           channel.UsedQuota,
-		"creator_user_id":      channel.CreatorUserId,
-		"creator_role":         channel.CreatorRole,
-		"creator_username":     channel.CreatorUsername,
-		"models":               channel.Models,
-		"group":                channel.Group,
+		"created_time":            channel.CreatedTime,
+		"test_time":               channel.TestTime,
+		"response_time":           channel.ResponseTime,
+		"balance":                 channel.Balance,
+		"balance_updated_time":    channel.BalanceUpdatedTime,
+		"used_quota":              channel.UsedQuota,
+		"creator_user_id":         channel.CreatorUserId,
+		"creator_role":            channel.CreatorRole,
+		"creator_username":        channel.CreatorUsername,
+		"creator_parent_user_id":  channel.CreatorParentUserId,
+		"creator_parent_username": channel.CreatorParentUsername,
+		"read_only":               channel.ReadOnly,
+		"sub_account_frozen":      channel.SubAccountFrozen,
+		"models":                  channel.Models,
+		"group":                   channel.Group,
 	})
 
 	assert.Zero(t, channel.CreatedTime)
@@ -134,6 +142,10 @@ func TestClearChannelReadOnlyFields(t *testing.T) {
 	assert.Zero(t, channel.CreatorUserId)
 	assert.Zero(t, channel.CreatorRole)
 	assert.Empty(t, channel.CreatorUsername)
+	assert.Zero(t, channel.CreatorParentUserId)
+	assert.Empty(t, channel.CreatorParentUsername)
+	assert.False(t, channel.ReadOnly)
+	assert.False(t, channel.SubAccountFrozen)
 	assert.Equal(t, "gpt-4o", channel.Models)
 	assert.Equal(t, "default", channel.Group)
 }

@@ -92,6 +92,11 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
 
+  // The provider may only look at a sub-account's channel.
+  if (channel.read_only) {
+    return null
+  }
+
   const isEnabled = isChannelEnabled(channel)
   const isMultiKey = isMultiKeyChannel(channel)
   const canEditSensitive = hasPermission(

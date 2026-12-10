@@ -141,11 +141,11 @@ ORDER BY index_column.ordinal_position
 }
 
 // TestAuditLogKeepsSupplierAndFinanceRoles verifies the audit events of a
-// channel supplier and of a platform finance user keep their actor role and
-// stay visible below root: to administrators and to the user's own legacy
-// token summary.
+// channel supplier, a provider sub-account and a platform finance user keep
+// their actor role and stay visible below root: to administrators and to the
+// user's own legacy token summary.
 func TestAuditLogKeepsSupplierAndFinanceRoles(t *testing.T) {
-	for _, role := range []int{common.RoleChannelSupplierUser, common.RolePlatformFinanceUser} {
+	for _, role := range []int{common.RoleChannelSupplierUser, common.RoleSupplierSubAccountUser, common.RolePlatformFinanceUser} {
 		t.Run(fmt.Sprintf("role=%d", role), func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 			require.NoError(t, err)

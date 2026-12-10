@@ -62,7 +62,17 @@ type Channel struct {
 
 	CreatorUserId   int    `json:"creator_user_id" gorm:"not null;default:0;index"`
 	CreatorRole     int    `json:"creator_role" gorm:"not null;default:0;index"` // 创建时创建者的角色
-	CreatorUsername string `json:"creator_username,omitempty" gorm:"-"`          // 仅列表接口为管理员填充
+	CreatorUsername string `json:"creator_username,omitempty" gorm:"-"`          // 仅列表接口为管理员与渠道供应商填充
+	// CreatorParentUserId and CreatorParentUsername name the provider of a
+	// creator that is a provider sub-account, in an administrator's list.
+	CreatorParentUserId   int    `json:"creator_parent_user_id,omitempty" gorm:"-"`
+	CreatorParentUsername string `json:"creator_parent_username,omitempty" gorm:"-"`
+	// ReadOnly marks a listed channel the requester may see but not act on:
+	// a provider's view of a channel of one of its sub-accounts.
+	ReadOnly bool `json:"read_only,omitempty" gorm:"-"`
+	// SubAccountFrozen marks a listed channel whose creator is a provider
+	// sub-account with frozen channels.
+	SubAccountFrozen bool `json:"sub_account_frozen,omitempty" gorm:"-"`
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
@@ -457,27 +467,13 @@ func GetChannelsByTag(scope ChannelScope, tag string, idSort bool, selectAll boo
 
 func SearchChannels(scope ChannelScope, keyword string, group string, model string, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
 	var channels []*Channel
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
-	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
-
 	order := resolveChannelSortOptions(idSort, sortOptions)
 
 	// 构造基础查询
 	baseQuery := scope.Apply(DB.Model(&Channel{}).Omit("key"))
 
 	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
+	whereClause, args := scope.searchCondition(keyword, model)
 	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
 
 	// 执行查询
@@ -1130,19 +1126,6 @@ func GetPaginatedChannelTags(query *gorm.DB, offset int, limit int) ([]*string, 
 
 func SearchTags(scope ChannelScope, keyword string, group string, model string, idSort bool) ([]*string, error) {
 	var tags []*string
-	modelsCol := "`models`"
-
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		modelsCol = `"models"`
-	}
-
-	baseURLCol := "`base_url`"
-	// 如果是 PostgreSQL，使用双引号
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		baseURLCol = `"base_url"`
-	}
-
 	order := "priority desc"
 	if idSort {
 		order = "id desc"
@@ -1152,8 +1135,7 @@ func SearchTags(scope ChannelScope, keyword string, group string, model string, 
 	baseQuery := scope.Apply(DB.Model(&Channel{}).Omit("key"))
 
 	// 构造WHERE子句
-	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?) AND " + modelsCol + " LIKE ?"
-	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%", "%" + model + "%"}
+	whereClause, args := scope.searchCondition(keyword, model)
 	baseQuery = ApplyChannelGroupFilter(baseQuery.Where(whereClause, args...), group)
 
 	subQuery := baseQuery.

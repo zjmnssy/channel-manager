@@ -23,6 +23,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
 import { formatTimestampToDate } from '@/lib/format'
 
 import * as channelPushApi from '../../api'
@@ -31,6 +32,7 @@ import type {
   ChannelPushRun,
   RunDetailKind,
   SiteSnapshot,
+  TargetChannel,
 } from '../../types'
 import { RunDetailDialog } from '../run-detail-dialogs'
 
@@ -94,15 +96,48 @@ const orphanAction: ChannelPushAction = {
   error: undefined,
 }
 
+const targetChannels: TargetChannel[] = [
+  {
+    id: 7,
+    name: 'local-seven',
+    type: 1,
+    supplier_user_id: 5,
+    supplier_username: 'P',
+    status: 1,
+    models: 'gpt-4o',
+  },
+  {
+    id: 8,
+    name: 'local-eight',
+    type: 1,
+    supplier_user_id: 5,
+    supplier_username: 'P',
+    sub_account_user_id: 9,
+    sub_account_username: 'X',
+    sub_account_frozen: true,
+    status: 1,
+    models: 'gpt-4o',
+  },
+]
+
 const clients: QueryClient[] = []
 
-async function renderDialog(kind: RunDetailKind, data: unknown) {
+async function renderDialog(
+  kind: RunDetailKind,
+  data: unknown,
+  lng: 'en' | 'zh' = 'en',
+  shownRun: ChannelPushRun = run
+) {
   vi.mocked(channelPushApi.getChannelPushRunDetail).mockResolvedValue({
     success: true,
     data,
   })
   const i18n = createInstance()
-  await i18n.init({ lng: 'en', resources: {}, initAsync: false })
+  await i18n.init({
+    lng,
+    resources: lng === 'zh' ? { zh } : {},
+    initAsync: false,
+  })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -110,7 +145,12 @@ async function renderDialog(kind: RunDetailKind, data: unknown) {
   render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <RunDetailDialog run={run} kind={kind} open onOpenChange={() => {}} />
+        <RunDetailDialog
+          run={shownRun}
+          kind={kind}
+          open
+          onOpenChange={() => {}}
+        />
       </QueryClientProvider>
     </I18nextProvider>
   )
@@ -143,6 +183,23 @@ afterEach(() => {
 })
 
 describe('RunDetailDialog', () => {
+  it('names a normal push by its task ID', async () => {
+    const dialog = await renderDialog('site', siteSnapshot(1))
+
+    expect(within(dialog).getByText(/^Task ID 3 · /)).toBeInTheDocument()
+  })
+
+  it('names a sub-account synchronization by its type instead of task ID 0', async () => {
+    const dialog = await renderDialog('site', siteSnapshot(1), 'en', {
+      ...run,
+      task_id: 0,
+      run_type: 'sub_account_freeze',
+    })
+
+    expect(within(dialog).getByText(/^Freeze Sync · /)).toBeInTheDocument()
+    expect(within(dialog).queryByText(/Task ID/)).not.toBeInTheDocument()
+  })
+
   it('site snapshot shows fetched time and paginates 25 channels', async () => {
     const dialog = await renderDialog('site', siteSnapshot(25))
     const user = userEvent.setup()
@@ -220,6 +277,43 @@ describe('RunDetailDialog', () => {
 
     expect(
       await within(dialog).findByText('Details were not saved')
+    ).toBeInTheDocument()
+  })
+
+  it('target dialog shows the sub-account column and a dash for old records', async () => {
+    const dialog = await renderDialog('target', targetChannels)
+
+    expect(await within(dialog).findByText('Sub-account')).toBeInTheDocument()
+    expect(within(dialog).getByText('X')).toBeInTheDocument()
+    expect(within(dialog).getByText('—')).toBeInTheDocument()
+  })
+
+  it('actions dialog marks actions of a frozen sub-account', async () => {
+    const dialog = await renderDialog('actions', [
+      { ...baseAction, sub_account_user_id: 9, sub_account_frozen: true },
+    ])
+
+    expect(await within(dialog).findByText('Frozen')).toBeInTheDocument()
+  })
+
+  it('actions dialog shows why a skipped action was not called', async () => {
+    const dialog = await renderDialog(
+      'actions',
+      [
+        {
+          ...baseAction,
+          result: 'skipped',
+          error: {
+            key: "The sub-account's channels are frozen",
+            params: {},
+          },
+        },
+      ],
+      'zh'
+    )
+
+    expect(
+      await within(dialog).findByText('子账号的渠道已冻结')
     ).toBeInTheDocument()
   })
 })

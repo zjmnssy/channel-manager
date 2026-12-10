@@ -24,14 +24,19 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useIsChannelSupplier, useIsPlatformFinance } from '@/hooks/use-admin'
+import {
+  useIsChannelSupplier,
+  useIsPlatformFinance,
+  useIsSupplierSubAccount,
+} from '@/hooks/use-admin'
 import { cn } from '@/lib/utils'
 
 import { ChannelUsagesTable } from './components/channel-usages-table'
 import { ProviderBillsTable } from './components/provider-bills-table'
 import { PullTasksTable } from './components/pull-tasks-table'
 import { SettlementMethodsTable } from './components/settlement-methods-table'
-import { PAYABLE_BILL_QUERY_KEYS } from './constants'
+import { SubAccountBillsTable } from './components/sub-account-bills-table'
+import { isSubAccountTab, PAYABLE_BILL_QUERY_KEYS } from './constants'
 
 const route = getRouteApi('/_authenticated/payable-bills/')
 
@@ -42,16 +47,27 @@ export function PayableBills() {
   const fetching = useIsFetching({ queryKey: PAYABLE_BILL_QUERY_KEYS.all }) > 0
   const supplier = useIsChannelSupplier()
   const platformFinance = useIsPlatformFinance()
+  const subAccount = useIsSupplierSubAccount()
   let tab = route.useSearch().tab ?? 'pulls'
-  // Channel suppliers have only their usage details and provider bills; a URL
-  // asking them for another tab shows the details.
-  if (supplier && tab !== 'providers') {
-    tab = 'usages'
-  }
-  // Platform finance has only the provider bills.
   if (platformFinance) {
+    // Platform finance has only the provider bills.
     tab = 'providers'
+  } else if (supplier) {
+    // Channel suppliers have their usage details and provider bills, plus the
+    // two sub-account tabs; a URL asking them for another tab shows the details.
+    if (tab !== 'providers' && !isSubAccountTab(tab)) {
+      tab = 'usages'
+    }
+  } else if (subAccount) {
+    // Provider sub-accounts have only their usage details and provider bills.
+    if (tab !== 'providers') {
+      tab = 'usages'
+    }
+  } else if (isSubAccountTab(tab)) {
+    // Administrators have no sub-account tabs.
+    tab = 'pulls'
   }
+  const platformTabs = !supplier && !subAccount && !platformFinance
 
   let content = <PullTasksTable />
   if (tab === 'usages') {
@@ -60,6 +76,10 @@ export function PayableBills() {
     content = <ProviderBillsTable />
   } else if (tab === 'settlements') {
     content = <SettlementMethodsTable />
+  } else if (tab === 'subAccountUsages') {
+    content = <ChannelUsagesTable subAccountOnly />
+  } else if (tab === 'subAccountBills') {
+    content = <SubAccountBillsTable />
   }
 
   return (
@@ -94,7 +114,9 @@ export function PayableBills() {
                 value === 'pulls' ||
                 value === 'usages' ||
                 value === 'providers' ||
-                value === 'settlements'
+                value === 'settlements' ||
+                value === 'subAccountUsages' ||
+                value === 'subAccountBills'
               ) {
                 // Each tab pages on its own; the date, site and provider
                 // filters stay shared between details and provider bills.
@@ -105,7 +127,7 @@ export function PayableBills() {
             }}
           >
             <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
-              {!supplier && !platformFinance && (
+              {platformTabs && (
                 <TabsTrigger value='pulls'>
                   {t('Channel Usage Pulls')}
                 </TabsTrigger>
@@ -116,10 +138,20 @@ export function PayableBills() {
                 </TabsTrigger>
               )}
               <TabsTrigger value='providers'>{t('Provider Bills')}</TabsTrigger>
-              {!supplier && !platformFinance && (
+              {platformTabs && (
                 <TabsTrigger value='settlements'>
                   {t('Settlement Methods')}
                 </TabsTrigger>
+              )}
+              {supplier && (
+                <>
+                  <TabsTrigger value='subAccountUsages'>
+                    {t('Sub-account Details')}
+                  </TabsTrigger>
+                  <TabsTrigger value='subAccountBills'>
+                    {t('Sub-account Bills')}
+                  </TabsTrigger>
+                </>
               )}
             </TabsList>
           </Tabs>

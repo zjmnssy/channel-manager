@@ -42,6 +42,7 @@ const baseRun: ChannelPushRun = {
   site_id: 2,
   site_name: 'Alpha',
   target_group: 'default',
+  run_type: 'task',
   suppliers: [{ id: 5, username: 'alice' }],
   status: 'success',
   error: null,
@@ -58,6 +59,17 @@ const baseRun: ChannelPushRun = {
   auto_disabled_count: 0,
   unsupported_count: 0,
   failed_action_count: 0,
+}
+
+const targetedSyncRun: ChannelPushRun = {
+  ...baseRun,
+  id: 12,
+  task_id: 0,
+  run_type: 'sub_account_freeze',
+  suppliers: [{ id: 5, username: 'P' }],
+  sub_account_user_id: 9,
+  sub_account_username: 'X',
+  error: { key: 'No synchronization needed', params: {} },
 }
 
 const clients: QueryClient[] = []
@@ -191,5 +203,36 @@ describe('RunsTable', () => {
       return content
     })
     expect(tooltip).toHaveTextContent('Site has been deleted')
+  })
+
+  it('shows a targeted sync run without a task id, with its type tag and sub-account', async () => {
+    await renderRuns([targetedSyncRun])
+
+    expect(await screen.findByText('Freeze Sync')).toBeInTheDocument()
+    expect(screen.getByText('—')).toBeInTheDocument()
+    expect(screen.getByText('P / X')).toBeInTheDocument()
+  })
+
+  it('shows no sync type tag on a task run or an old record', async () => {
+    await renderRuns([baseRun, { ...baseRun, id: 12, run_type: undefined }])
+
+    expect((await screen.findAllByText('Alpha')).length).toBe(2)
+    expect(screen.queryByText('Freeze Sync')).not.toBeInTheDocument()
+    expect(screen.queryByText('Unfreeze Sync')).not.toBeInTheDocument()
+  })
+
+  it('shows the no-synchronization reason on hover for a targeted sync run', async () => {
+    await renderRuns([{ ...targetedSyncRun, run_type: 'sub_account_unfreeze' }])
+    const user = userEvent.setup()
+
+    expect(await screen.findByText('Unfreeze Sync')).toBeInTheDocument()
+    await user.hover(screen.getByText('Succeeded'))
+
+    const tooltip = await waitFor(() => {
+      const content = document.querySelector('[data-slot="tooltip-content"]')
+      expect(content).not.toBeNull()
+      return content
+    })
+    expect(tooltip).toHaveTextContent('No synchronization needed')
   })
 })

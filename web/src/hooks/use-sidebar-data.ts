@@ -33,6 +33,7 @@ import {
   ShieldCheck,
   User,
   Users,
+  UsersRound,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -101,7 +102,20 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Channels'),
             url: '/channels',
             icon: Radio,
-            requiredRole: ROLE.CHANNEL_SUPPLIER,
+            // Sub-accounts see only their own channels, which are read-only.
+            allowedRoles: [
+              ROLE.SUPPLIER_SUB_ACCOUNT,
+              ROLE.CHANNEL_SUPPLIER,
+              ROLE.ADMIN,
+              ROLE.SUPER_ADMIN,
+            ],
+          },
+          {
+            title: t('Sub-accounts'),
+            url: '/sub-accounts',
+            icon: UsersRound,
+            // Only a provider manages its own sub-accounts.
+            allowedRoles: [ROLE.CHANNEL_SUPPLIER],
           },
           {
             title: t('Third-Party Sites'),
@@ -128,9 +142,11 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/payable-bills',
             icon: HandCoins,
             // Channel suppliers see their own channel usage details and
-            // provider bills, and platform finance reads the provider bills;
-            // administrators do not see the page.
+            // provider bills; provider sub-accounts see only their own rows.
+            // Platform finance reads the provider bills; administrators do
+            // not see the page.
             allowedRoles: [
+              ROLE.SUPPLIER_SUB_ACCOUNT,
               ROLE.CHANNEL_SUPPLIER,
               ROLE.PLATFORM_FINANCE,
               ROLE.SUPER_ADMIN,

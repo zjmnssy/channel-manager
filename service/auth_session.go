@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 const RefreshCookieName = "new_api_refresh"
@@ -29,6 +30,12 @@ var (
 	ErrRefreshTokenInvalid  = errors.New("refresh token is invalid")
 	ErrRefreshRace          = errors.New("refresh token was already rotated")
 )
+
+// ErrSubAccountParentUnavailable reports a provider sub-account whose parent
+// is missing, deleted, disabled or no longer a channel supplier. It wraps
+// ErrLoginSessionRevoked, so every caller treats it as a revoked session, and
+// sign-in can still tell it apart to explain the refusal.
+var ErrSubAccountParentUnavailable = fmt.Errorf("%w: the parent provider account is unavailable", ErrLoginSessionRevoked)
 
 type LoginSessionView struct {
 	SID          string `json:"sid"`
@@ -70,6 +77,9 @@ func createLoginSession(userID int, expectedAuthVersion int64, loginMethod, ip, 
 	}
 	if expectedAuthVersion > 0 && user.AuthVersion != expectedAuthVersion {
 		return nil, ErrLoginSessionRevoked
+	}
+	if err := ValidateSubAccountParent(user); err != nil {
+		return nil, err
 	}
 	now := time.Now().Unix()
 	activeCount, err := model.CountActiveUserSessions(userID, now)
@@ -146,7 +156,36 @@ func ValidateLoginSession(identity AuthIdentity) (*model.UserSession, *model.Use
 	if user.Status != common.UserStatusEnabled || user.AuthVersion != identity.UserAuthVersion {
 		return nil, nil, ErrLoginSessionRevoked
 	}
+	if err := ValidateSubAccountParent(user); err != nil {
+		return nil, nil, err
+	}
 	return session, user, nil
+}
+
+// ValidateSubAccountParent lets a provider sub-account act only while its
+// parent is an enabled channel supplier; other roles pass. A missing, deleted,
+// disabled or demoted parent is ErrSubAccountParentUnavailable, and any other
+// error reading the parent is returned as is, so the caller refuses the
+// request. Nothing is revoked: once the parent is restored, the sub-account's
+// unexpired sessions and tokens work again.
+func ValidateSubAccountParent(user *model.UserBase) error {
+	if user.Role != common.RoleSupplierSubAccountUser {
+		return nil
+	}
+	if user.ParentUserId <= 0 {
+		return ErrSubAccountParentUnavailable
+	}
+	parent, err := model.GetUserCache(user.ParentUserId)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrSubAccountParentUnavailable
+	}
+	if err != nil {
+		return err
+	}
+	if parent.Status != common.UserStatusEnabled || parent.Role != common.RoleChannelSupplierUser {
+		return ErrSubAccountParentUnavailable
+	}
+	return nil
 }
 
 // ValidateStepUpIdentity checks that the identity requesting or consuming a
@@ -261,6 +300,12 @@ func RefreshLoginSession(rawRefreshToken, expectedSID, ip, userAgent string) (*A
 		currentUser.Status != common.UserStatusEnabled || currentUser.AuthVersion != session.UserAuthVersion {
 		_, _ = model.RevokeUserSession(session.UserID, session.SID, "user_security_changed")
 		return nil, nil, ErrLoginSessionRevoked
+	}
+	// The parent's state is not the sub-account's own: refuse before rotating
+	// and revoke nothing, so the same refresh token works again once the parent
+	// is restored.
+	if err := ValidateSubAccountParent(userCache); err != nil {
+		return nil, nil, err
 	}
 	nextSecret := deriveNextRefreshSecret(sid, secret)
 	rotated, err := model.RotateUserSessionRefresh(session.UserID, sid, hashRefreshSecret(secret), hashRefreshSecret(nextSecret), time.Now().Unix(), RefreshReplayWindow)

@@ -390,3 +390,33 @@ it('administrator opening the create drawer is not offered the Channel Supplier 
     screen.queryByRole('option', { name: 'Platform Finance' })
   ).not.toBeInTheDocument()
 })
+
+it('the edit drawer shows a provider sub-account role read-only', async () => {
+  const subAccount: User = {
+    ...target,
+    id: 8,
+    username: 'sub-account',
+    role: 4,
+    parent_username: 'provider',
+  }
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/user/8') {
+      return { data: { success: true, data: subAccount } }
+    }
+    if (url === '/api/authz/catalog') {
+      return { data: { success: true, data: { resources: [], roles: [] } } }
+    }
+    return { data: { success: true, data: [] } }
+  })
+  renderInProvider(
+    <UsersMutateDrawer
+      open
+      onOpenChange={() => undefined}
+      currentRow={subAccount}
+    />
+  )
+
+  const role = await screen.findByLabelText('Role')
+  expect(role).toHaveValue('Provider Sub-account')
+  expect(role).toBeDisabled()
+})

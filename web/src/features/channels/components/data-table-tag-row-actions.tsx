@@ -34,7 +34,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
-import { handleEnableTagChannels, handleDisableTagChannels } from '../lib'
+import {
+  handleEnableTagChannels,
+  handleDisableTagChannels,
+  isChannelRowReadOnly,
+} from '../lib'
 import type { Channel } from '../types'
 import { useChannels } from './channels-provider'
 
@@ -48,7 +52,7 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   const { setOpen, setCurrentTag } = useChannels()
   const queryClient = useQueryClient()
 
-  if (!tag) return null
+  if (!tag || isChannelRowReadOnly(row.original)) return null
 
   const handleEnableAll = () => {
     handleEnableTagChannels(tag, queryClient)

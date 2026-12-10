@@ -34,7 +34,10 @@ import {
 import { CHANNEL_STATUS } from '@/features/channels/constants'
 import { parseGroupsList } from '@/features/channels/lib/channel-utils'
 import { formatBillDate } from '@/features/receivable-bills/lib/bill-date'
-import { useIsChannelSupplier } from '@/hooks/use-admin'
+import {
+  useIsChannelSupplier,
+  useIsSupplierSubAccount,
+} from '@/hooks/use-admin'
 import { formatTimestampToDate } from '@/lib/format'
 
 import type { PayableUsage } from '../types'
@@ -46,8 +49,11 @@ export function useChannelUsagesColumns(
 ): ColumnDef<PayableUsage>[] {
   const { t } = useTranslation()
   // A channel supplier is not shown which site a row comes from, and setting
-  // the provider is for super administrators.
+  // the provider is for super administrators. A provider sub-account, whose
+  // rows are all its own, is shown neither the provider nor the sub-account.
   const supplier = useIsChannelSupplier()
+  const subAccount = useIsSupplierSubAccount()
+  const ownRowsOnly = supplier || subAccount
 
   return useMemo<ColumnDef<PayableUsage>[]>(
     () => [
@@ -61,7 +67,7 @@ export function useChannelUsagesColumns(
         header: t('Bill Date'),
         cell: ({ row }) => formatBillDate(row.original.bill_date),
       },
-      ...(supplier
+      ...(ownRowsOnly
         ? []
         : [
             {
@@ -279,47 +285,65 @@ export function useChannelUsagesColumns(
           <span className='tabular-nums'>{row.original.used_amount}</span>
         ),
       },
-      {
-        accessorKey: 'provider_name',
-        header: t('Provider Name'),
-        cell: ({ row }) => {
-          const usage = row.original
-          if (usage.provider_id === 0) {
-            return <span className='text-muted-foreground'>{t('Unknown')}</span>
-          }
-          return (
-            <div className='flex items-center gap-1.5'>
-              <TruncatedText
-                text={usage.provider_name}
-                maxWidth='max-w-[160px]'
-              />
-              {/* The row's provider came from a manual setting. */}
-              {usage.provider_source === 'manual' && (
-                <StatusBadge
-                  label={t('Manual')}
-                  variant='info'
-                  copyable={false}
-                />
-              )}
-              {/* Decided by a site-level mapping rule, not by the channel. */}
-              {(usage.provider_source === 'rule_all' ||
-                usage.provider_source === 'rule_unresolved') && (
-                <StatusBadge
-                  label={t('Rule')}
-                  variant='neutral'
-                  copyable={false}
-                />
-              )}
-            </div>
-          )
-        },
-      },
+      ...(subAccount
+        ? []
+        : [
+            {
+              accessorKey: 'provider_name',
+              header: t('Provider Name'),
+              cell: ({ row }) => {
+                const usage = row.original
+                if (usage.provider_id === 0) {
+                  return (
+                    <span className='text-muted-foreground'>
+                      {t('Unknown')}
+                    </span>
+                  )
+                }
+                return (
+                  <div className='flex items-center gap-1.5'>
+                    <TruncatedText
+                      text={usage.provider_name}
+                      maxWidth='max-w-[160px]'
+                    />
+                    {/* The row's provider came from a manual setting. */}
+                    {usage.provider_source === 'manual' && (
+                      <StatusBadge
+                        label={t('Manual')}
+                        variant='info'
+                        copyable={false}
+                      />
+                    )}
+                    {/* Decided by a site-level mapping rule, not by the channel. */}
+                    {(usage.provider_source === 'rule_all' ||
+                      usage.provider_source === 'rule_unresolved') && (
+                      <StatusBadge
+                        label={t('Rule')}
+                        variant='neutral'
+                        copyable={false}
+                      />
+                    )}
+                  </div>
+                )
+              },
+            } satisfies ColumnDef<PayableUsage>,
+            {
+              accessorKey: 'sub_account_username',
+              header: t('Sub-account'),
+              cell: ({ row }) => {
+                // Rows no sub-account of the provider counts for have none.
+                const name = row.original.sub_account_username
+                if (!name) return EMPTY
+                return <TruncatedText text={name} maxWidth='max-w-[160px]' />
+              },
+            } satisfies ColumnDef<PayableUsage>,
+          ]),
       {
         accessorKey: 'synced_at',
         header: t('Sync Time'),
         cell: ({ row }) => formatTimestampToDate(row.original.synced_at),
       },
-      ...(supplier
+      ...(ownRowsOnly
         ? []
         : [
             {
@@ -338,6 +362,6 @@ export function useChannelUsagesColumns(
             } satisfies ColumnDef<PayableUsage>,
           ]),
     ],
-    [t, onSetProvider, supplier]
+    [t, onSetProvider, ownRowsOnly, subAccount]
   )
 }

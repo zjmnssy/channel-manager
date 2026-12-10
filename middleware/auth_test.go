@@ -558,10 +558,15 @@ func TestChannelSupplierAuth(t *testing.T) {
 	users := map[int]*model.User{}
 	sessions := map[int]string{}
 	legacyTokens := map[int]string{}
-	for _, role := range []int{common.RoleCommonUser, common.RoleChannelSupplierUser, common.RoleAdminUser} {
+	// A sub-account is usable only under an enabled channel supplier, so the
+	// supplier is created first and becomes its parent.
+	for _, role := range []int{common.RoleCommonUser, common.RoleChannelSupplierUser, common.RoleSupplierSubAccountUser, common.RoleAdminUser} {
 		legacyTokens[role] = fmt.Sprintf("channel-gate-legacy-%d", role)
 		user := createMiddlewarePATUser(t, fmt.Sprintf("channel-gate-%d", role), legacyTokens[role])
 		require.NoError(t, model.DB.Model(user).Update("role", role).Error)
+		if role == common.RoleSupplierSubAccountUser {
+			require.NoError(t, model.DB.Model(user).Update("parent_user_id", users[common.RoleChannelSupplierUser].Id).Error)
+		}
 		bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "channel-gate-test")
 		require.NoError(t, err)
 		users[role], sessions[role] = user, bundle.AccessToken
@@ -572,7 +577,7 @@ func TestChannelSupplierAuth(t *testing.T) {
 	assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
 
 	// Lowering the gate below administrators must keep the write audit.
-	for _, role := range []int{common.RoleChannelSupplierUser, common.RoleAdminUser} {
+	for _, role := range []int{common.RoleSupplierSubAccountUser, common.RoleChannelSupplierUser, common.RoleAdminUser} {
 		t.Run(fmt.Sprintf("session of role %d", role), func(t *testing.T) {
 			response := request(http.MethodGet, sessions[role])
 			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -586,13 +591,15 @@ func TestChannelSupplierAuth(t *testing.T) {
 		})
 	}
 
-	// A demotion revokes sessions but not access tokens, so a supplier's token
-	// never passes the gate, even one carrying the channel scope. The supplier
-	// rejection comes before the route's scope rule, which still binds the
-	// tokens of administrators.
-	supplierID, adminID := users[common.RoleChannelSupplierUser].Id, users[common.RoleAdminUser].Id
+	// A demotion revokes sessions but not access tokens, so a supplier's or a
+	// sub-account's token never passes the gate, even one carrying the channel
+	// scope. The rejection comes before the route's scope rule, which still
+	// binds the tokens of administrators.
+	supplierID, subAccountID, adminID := users[common.RoleChannelSupplierUser].Id, users[common.RoleSupplierSubAccountUser].Id, users[common.RoleAdminUser].Id
 	supplierChannelPAT, _ := createMiddlewareScopedToken(t, supplierID, 0, service.AccessTokenScopeOf(authz.ChannelRead))
 	supplierProfilePAT, _ := createMiddlewareScopedToken(t, supplierID, 0, "profile:read")
+	subAccountChannelPAT, _ := createMiddlewareScopedToken(t, subAccountID, 0, service.AccessTokenScopeOf(authz.ChannelRead))
+	subAccountProfilePAT, _ := createMiddlewareScopedToken(t, subAccountID, 0, "profile:read")
 	adminChannelPAT, _ := createMiddlewareScopedToken(t, adminID, 0, service.AccessTokenScopeOf(authz.ChannelRead))
 	adminProfilePAT, _ := createMiddlewareScopedToken(t, adminID, 0, "profile:read")
 	for _, test := range []struct {
@@ -602,6 +609,9 @@ func TestChannelSupplierAuth(t *testing.T) {
 		{name: "supplier scoped PAT with the channel scope", method: http.MethodGet, token: supplierChannelPAT, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "supplier scoped PAT without the channel scope", method: http.MethodPost, token: supplierProfilePAT, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "supplier legacy token", method: http.MethodGet, token: legacyTokens[common.RoleChannelSupplierUser], status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "sub-account scoped PAT with the channel scope", method: http.MethodGet, token: subAccountChannelPAT, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "sub-account scoped PAT without the channel scope", method: http.MethodPost, token: subAccountProfilePAT, status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
+		{name: "sub-account legacy token", method: http.MethodGet, token: legacyTokens[common.RoleSupplierSubAccountUser], status: http.StatusForbidden, code: "AUTH_SESSION_REQUIRED", reason: "session_required"},
 		{name: "administrator scoped PAT with the channel scope", method: http.MethodGet, token: adminChannelPAT, status: http.StatusOK},
 		{name: "administrator scoped PAT without the channel scope", method: http.MethodPost, token: adminProfilePAT, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "administrator legacy token", method: http.MethodGet, token: legacyTokens[common.RoleAdminUser], status: http.StatusOK},
@@ -620,6 +630,155 @@ func TestChannelSupplierAuth(t *testing.T) {
 			params, err := common.Marshal(audit.Other.Op.Params)
 			require.NoError(t, err)
 			assert.Contains(t, string(params), `"failure_reason":"`+test.reason+`"`)
+		})
+	}
+}
+
+// createMiddlewareSubAccount creates an enabled channel supplier and a
+// provider sub-account under it.
+func createMiddlewareSubAccount(t *testing.T, name string) (*model.User, *model.User) {
+	t.Helper()
+	parent := &model.User{Username: name + "-parent", Password: "password-placeholder", Role: common.RoleChannelSupplierUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: name + "-parent"}
+	require.NoError(t, model.DB.Create(parent).Error)
+	sub := &model.User{Username: name + "-sub", Password: "password-placeholder", Role: common.RoleSupplierSubAccountUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: name + "-sub", ParentUserId: parent.Id}
+	require.NoError(t, model.DB.Create(sub).Error)
+	return parent, sub
+}
+
+// TestSubAccountSessionFollowsParent: a provider sub-account's session works
+// only while its parent is an enabled channel supplier. The session is
+// refused, not revoked, so the same session works again once the parent is
+// restored.
+func TestSubAccountSessionFollowsParent(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	gin.SetMode(gin.TestMode)
+	_, redisClient := useRateLimitMiniRedis(t)
+	parent, sub := createMiddlewareSubAccount(t, "session")
+	bundle, err := service.CreateLoginSession(sub.Id, "password", "127.0.0.1", "sub-account-session-test")
+	require.NoError(t, err)
+	router := gin.New()
+	router.GET("/api/user/self", UserAuth(), func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"id": c.GetInt("id")}) })
+	response := middlewareBearerRequest(router, "/api/user/self", bundle.AccessToken)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+
+	// Each change is written to the row and the changed user's cache entry is
+	// cleared, so the next request reads the row.
+	setUserColumn := func(userID int, column string, value any) {
+		require.NoError(t, model.DB.Unscoped().Model(&model.User{}).Where("id = ?", userID).Update(column, value).Error)
+		require.NoError(t, redisClient.Del(t.Context(), fmt.Sprintf("user:%d", userID)).Err())
+	}
+	for _, test := range []struct {
+		name             string
+		userID           int
+		column           string
+		broken, restored any
+	}{
+		{name: "parent disabled", userID: parent.Id, column: "status", broken: common.UserStatusDisabled, restored: common.UserStatusEnabled},
+		{name: "parent soft deleted", userID: parent.Id, column: "deleted_at", broken: time.Now(), restored: nil},
+		{name: "parent no longer a channel supplier", userID: parent.Id, column: "role", broken: common.RoleCommonUser, restored: common.RoleChannelSupplierUser},
+		{name: "no parent", userID: sub.Id, column: "parent_user_id", broken: 0, restored: parent.Id},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setUserColumn(test.userID, test.column, test.broken)
+			response := middlewareBearerRequest(router, "/api/user/self", bundle.AccessToken)
+			assert.Equal(t, http.StatusUnauthorized, response.Code, response.Body.String())
+			assert.Contains(t, response.Body.String(), `"code":"AUTH_SESSION_REVOKED"`)
+
+			setUserColumn(test.userID, test.column, test.restored)
+			response = middlewareBearerRequest(router, "/api/user/self", bundle.AccessToken)
+			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		})
+	}
+}
+
+// TestSubAccountAccessTokenFollowsParent: while its parent is unavailable, a
+// provider sub-account's access token is refused by required authentication
+// and leaves optional authentication anonymous. The token is not revoked.
+func TestSubAccountAccessTokenFollowsParent(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	gin.SetMode(gin.TestMode)
+	parent, sub := createMiddlewareSubAccount(t, "token")
+	token, _ := createMiddlewareScopedToken(t, sub.Id, 0, "profile:read")
+	showID := func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"id": c.GetInt("id")}) }
+	router := gin.New()
+	router.GET("/api/user/self", UserAuth(), showID)
+	router.GET("/api/pricing", TryUserAuth(), showID)
+
+	for _, test := range []struct {
+		name           string
+		parentStatus   int
+		requiredStatus int
+		optionalID     int
+	}{
+		{name: "parent enabled", parentStatus: common.UserStatusEnabled, requiredStatus: http.StatusOK, optionalID: sub.Id},
+		{name: "parent disabled", parentStatus: common.UserStatusDisabled, requiredStatus: http.StatusUnauthorized},
+		{name: "parent restored", parentStatus: common.UserStatusEnabled, requiredStatus: http.StatusOK, optionalID: sub.Id},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, model.DB.Model(parent).Update("status", test.parentStatus).Error)
+			response := middlewareBearerRequest(router, "/api/user/self", token)
+			assert.Equal(t, test.requiredStatus, response.Code, response.Body.String())
+			if test.requiredStatus == http.StatusUnauthorized {
+				assert.Contains(t, response.Body.String(), `"code":"AUTH_SESSION_REVOKED"`)
+			}
+
+			response = middlewareBearerRequest(router, "/api/pricing", token)
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			var body struct {
+				ID int `json:"id"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+			assert.Equal(t, test.optionalID, body.ID)
+		})
+	}
+}
+
+// TestTokenAuthRejectsSubAccountWithoutParent: while its parent is
+// unavailable, a provider sub-account's API key is refused as the key of a
+// banned user is.
+func TestTokenAuthRejectsSubAccountWithoutParent(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	require.NoError(t, i18n.Init())
+	// The key lookup quotes the reserved key column for the dialect, which
+	// InitLogDB sets up when the log database is the main one.
+	previousLog, previousMaster := common.LogDatabaseType(), common.IsMasterNode
+	common.IsMasterNode = false
+	t.Setenv("LOG_SQL_DSN", "")
+	t.Cleanup(func() {
+		common.SetLogDatabaseType(previousLog)
+		common.IsMasterNode = previousMaster
+	})
+	require.NoError(t, model.InitLogDB())
+	require.NoError(t, model.DB.AutoMigrate(&model.Token{}))
+	parent, sub := createMiddlewareSubAccount(t, "relay")
+	const relayKey = "subaccountrelaykey"
+	require.NoError(t, model.DB.Create(&model.Token{UserId: sub.Id, Key: relayKey, Name: "sub-account key", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
+
+	for _, test := range []struct {
+		name         string
+		auth         gin.HandlerFunc
+		path         string
+		parentStatus int
+		banned       bool
+	}{
+		{name: "read-only with the parent enabled", auth: TokenAuthReadOnly(), path: "/api/usage/token", parentStatus: common.UserStatusEnabled},
+		{name: "read-only with the parent disabled", auth: TokenAuthReadOnly(), path: "/api/usage/token", parentStatus: common.UserStatusDisabled, banned: true},
+		{name: "relay with the parent enabled", auth: TokenAuth(), path: "/v1/chat/completions", parentStatus: common.UserStatusEnabled},
+		{name: "relay with the parent disabled", auth: TokenAuth(), path: "/v1/chat/completions", parentStatus: common.UserStatusDisabled, banned: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, model.DB.Model(parent).Update("status", test.parentStatus).Error)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, test.path, nil)
+			c.Request.Header.Set("Authorization", "Bearer sk-"+relayKey)
+			c.Request.Header.Set("Accept-Language", "zh-CN")
+			test.auth(c)
+			assert.Equal(t, test.banned, c.IsAborted(), recorder.Body.String())
+			if test.banned {
+				assert.Equal(t, http.StatusForbidden, recorder.Code)
+				assert.Contains(t, recorder.Body.String(), "用户已被封禁")
+			}
 		})
 	}
 }

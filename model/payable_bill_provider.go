@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"maps"
+	"slices"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -26,6 +27,10 @@ type PayableProvider struct {
 	Name     string   // 用户名快照
 	Source   string   // PayableProvider* 常量
 	Discount *float64 // 该用户此刻的 payable_discount
+	// SubAccountID 与 SubAccountName 记下名称标记指向的本地渠道是谁建的：
+	// 创建者是子账号（含已软删除的）时是这个子账号，与提供商怎么确定无关；否则为 0 与空串。
+	SubAccountID   int
+	SubAccountName string
 }
 
 // PayableSuppliers 返回 userIDs 里仍是渠道供应商的用户（角色 5、未软删除，已禁用的也算），只取 id、username、payable_discount。
@@ -88,15 +93,41 @@ func ResolvePayableProviders(siteID, billDate int, channels []PayableRemoteChann
 			localIDs = append(localIDs, channel.LocalChannelID)
 		}
 	}
-	creators := map[int]int{}
+	createdProviders := map[int]int{}    // 本地渠道 ID → 名称标记解析出的候选提供商
+	channelSubAccounts := map[int]User{} // 本地渠道 ID → 创建者是子账号时的那个子账号
 	if len(localIDs) > 0 {
 		var local []Channel
-		if err := DB.Select("id", "creator_user_id").Where("id IN ?", localIDs).Find(&local).Error; err != nil {
+		if err := DB.Select("id", "creator_user_id", "creator_role").Where("id IN ?", localIDs).Find(&local).Error; err != nil {
 			return nil, err
 		}
+		var creatorIDs []int
 		for _, channel := range local {
-			creators[channel.Id] = channel.CreatorUserId
-			candidates[channel.CreatorUserId] = true
+			if channel.CreatorUserId > 0 && channel.CreatorRole == common.RoleChannelSupplierUser {
+				creatorIDs = append(creatorIDs, channel.CreatorUserId)
+			}
+		}
+		slices.Sort(creatorIDs)
+		creatorIDs = slices.Compact(creatorIDs)
+		subAccounts := map[int]User{}
+		if len(creatorIDs) > 0 {
+			// 已软删除的子账号照样记；它的主账号可能已被硬删除（parent_user_id 归 0），名称解析随之失败。
+			var users []User
+			if err := DB.Unscoped().Select("id", "username", "role", "parent_user_id").
+				Where("id IN ? AND role = ?", creatorIDs, common.RoleSupplierSubAccountUser).Find(&users).Error; err != nil {
+				return nil, err
+			}
+			for _, user := range users {
+				subAccounts[user.Id] = user
+			}
+		}
+		for _, channel := range local {
+			providerID := channel.CreatorUserId
+			if subAccount, ok := subAccounts[channel.CreatorUserId]; ok {
+				providerID = subAccount.ParentUserId
+				channelSubAccounts[channel.Id] = subAccount
+			}
+			createdProviders[channel.Id] = providerID
+			candidates[providerID] = true
 		}
 	}
 
@@ -124,19 +155,25 @@ func ResolvePayableProviders(siteID, billDate int, channels []PayableRemoteChann
 		if id, ok := manual[channel.ID]; ok && hasSupplier(suppliers, id) {
 			continue
 		}
-		if id, ok := creators[channel.LocalChannelID]; ok && channel.LocalChannelID > 0 && hasSupplier(suppliers, id) {
+		if id, ok := createdProviders[channel.LocalChannelID]; ok && channel.LocalChannelID > 0 && hasSupplier(suppliers, id) {
 			continue
 		}
 		unresolved = append(unresolved, channel.ID)
 	}
-	inherited := map[int]int{}
+	type inheritedProvider struct {
+		providerID     int
+		subAccountID   int
+		subAccountName string
+	}
+	inherited := map[int]inheritedProvider{}
 	if len(unresolved) > 0 {
 		var history []PayableChannelUsage
 		latestDays := DB.Model(&PayableChannelUsage{}).Select("remote_channel_id, MAX(bill_date) AS bill_date").
 			Where("site_id = ? AND remote_channel_id IN ? AND bill_date < ? AND provider_id > 0 AND provider_source NOT IN ?",
 				siteID, unresolved, billDate, payableNonInheritableSources).
 			Group("remote_channel_id")
-		err := DB.Table("payable_channel_usages AS u").Select("u.id, u.remote_channel_id, u.provider_id").
+		err := DB.Table("payable_channel_usages AS u").
+			Select("u.id, u.remote_channel_id, u.provider_id, u.sub_account_user_id, u.sub_account_username").
 			Joins("JOIN (?) AS latest ON latest.remote_channel_id = u.remote_channel_id AND latest.bill_date = u.bill_date", latestDays).
 			Where("u.site_id = ? AND u.provider_id > 0 AND u.provider_source NOT IN ?", siteID, payableNonInheritableSources).
 			Order("u.id DESC").Scan(&history).Error
@@ -146,7 +183,7 @@ func ResolvePayableProviders(siteID, billDate int, channels []PayableRemoteChann
 		historyIDs := []int{}
 		for _, row := range history {
 			if _, ok := inherited[row.RemoteChannelId]; !ok {
-				inherited[row.RemoteChannelId] = row.ProviderId
+				inherited[row.RemoteChannelId] = inheritedProvider{row.ProviderId, row.SubAccountUserId, row.SubAccountUsername}
 				if !hasSupplier(suppliers, row.ProviderId) {
 					historyIDs = append(historyIDs, row.ProviderId)
 				}
@@ -166,12 +203,20 @@ func ResolvePayableProviders(siteID, billDate int, channels []PayableRemoteChann
 			provider = payableProviderOf(suppliers[id], PayableProviderManual)
 		} else if ruleAll {
 			provider = payableProviderOf(suppliers[siteRuleProvider], PayableProviderRuleAll)
-		} else if id, ok := creators[channel.LocalChannelID]; ok && channel.LocalChannelID > 0 && hasSupplier(suppliers, id) {
+		} else if id, ok := createdProviders[channel.LocalChannelID]; ok && channel.LocalChannelID > 0 && hasSupplier(suppliers, id) {
 			provider = payableProviderOf(suppliers[id], PayableProviderParsed)
-		} else if id, ok := inherited[channel.ID]; ok && hasSupplier(suppliers, id) {
-			provider = payableProviderOf(suppliers[id], PayableProviderInherited)
+		} else if row, ok := inherited[channel.ID]; ok && hasSupplier(suppliers, row.providerID) {
+			provider = payableProviderOf(suppliers[row.providerID], PayableProviderInherited)
 		} else if ruleUnresolved {
 			provider = payableProviderOf(suppliers[siteRuleProvider], PayableProviderRuleUnresolved)
+		}
+		// 子账号与提供商怎么确定无关：名称标记指向创建者是子账号的本地渠道就记它，否则沿用的行沿用两列。
+		if subAccount, ok := channelSubAccounts[channel.LocalChannelID]; ok && channel.LocalChannelID > 0 {
+			provider.SubAccountID, provider.SubAccountName = subAccount.Id, subAccount.Username
+		} else if provider.Source == PayableProviderInherited {
+			if row, ok := inherited[channel.ID]; ok {
+				provider.SubAccountID, provider.SubAccountName = row.subAccountID, row.subAccountName
+			}
 		}
 		resolved[channel.ID] = provider
 	}

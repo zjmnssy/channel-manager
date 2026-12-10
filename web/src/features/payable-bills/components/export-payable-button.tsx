@@ -23,8 +23,18 @@ import { Button } from '@/components/ui/button'
 import { downloadBlob } from '@/features/receivable-bills/lib/export'
 import { handleServerError } from '@/lib/handle-server-error'
 
-import { exportPayableProviderBills, exportPayableUsages } from '../api'
-import { channelUsageFileName, payableBillFileName } from '../lib/export'
+import {
+  exportPayableProviderBills,
+  exportPayableSubAccountBills,
+  exportPayableSubAccountUsages,
+  exportPayableUsages,
+} from '../api'
+import {
+  channelUsageFileName,
+  payableBillFileName,
+  subAccountBillFileName,
+  subAccountUsageFileName,
+} from '../lib/export'
 import type { PayableBillFilter } from '../types'
 
 // Each tab exports its own list under the same filter.
@@ -34,10 +44,18 @@ const EXPORTS = {
     request: exportPayableProviderBills,
     fileName: payableBillFileName,
   },
+  subAccountUsages: {
+    request: exportPayableSubAccountUsages,
+    fileName: subAccountUsageFileName,
+  },
+  subAccountBills: {
+    request: exportPayableSubAccountBills,
+    fileName: subAccountBillFileName,
+  },
 } as const
 
 type ExportPayableButtonProps = {
-  kind: 'usages' | 'providers'
+  kind: keyof typeof EXPORTS
   filter: PayableBillFilter
 }
 

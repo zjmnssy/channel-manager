@@ -37,6 +37,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as subAccountApi from '@/features/sub-accounts/api'
 import { ROLE } from '@/lib/roles'
 import { payableBillsSearchSchema } from '@/routes/_authenticated/payable-bills/index'
 import { useAuthStore } from '@/stores/auth-store'
@@ -46,6 +47,7 @@ import type { PayableUsage } from '../../types'
 import { ChannelUsagesTable } from '../channel-usages-table'
 
 vi.mock('../../api')
+vi.mock('@/features/sub-accounts/api')
 
 const baseUsage: PayableUsage = {
   id: 101,
@@ -83,12 +85,20 @@ const clients: QueryClient[] = []
 
 async function renderUsages(
   usages: PayableUsage[] = [baseUsage],
-  initialUrl = '/payable-bills/?tab=usages'
+  initialUrl = '/payable-bills/?tab=usages',
+  subAccountOnly = false
 ) {
   vi.mocked(billApi.listPayableUsages).mockResolvedValue({
     success: true,
     data: { items: usages, total: usages.length, page: 1, page_size: 10 },
   })
+  vi.mocked(billApi.listPayableSubAccountUsages).mockResolvedValue({
+    success: true,
+    data: { items: usages, total: usages.length, page: 1, page_size: 10 },
+  })
+  vi.mocked(subAccountApi.getSubAccountOptions).mockResolvedValue([
+    { id: 9, username: 'sub-a', display_name: '', deleted: false },
+  ])
   vi.mocked(billApi.getPayableBillOptions).mockResolvedValue({
     success: true,
     data: {
@@ -114,7 +124,7 @@ async function renderUsages(
     getParentRoute: () => auth,
     path: 'payable-bills/',
     validateSearch: payableBillsSearchSchema,
-    component: ChannelUsagesTable,
+    component: () => <ChannelUsagesTable subAccountOnly={subAccountOnly} />,
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([pageRoute])]),
@@ -160,6 +170,8 @@ afterEach(() => {
   vi.mocked(billApi.listPayableUsages).mockReset()
   vi.mocked(billApi.getPayableBillOptions).mockReset()
   vi.mocked(billApi.exportPayableUsages).mockReset()
+  vi.mocked(billApi.listPayableSubAccountUsages).mockReset()
+  vi.mocked(subAccountApi.getSubAccountOptions).mockReset()
 })
 
 describe('ChannelUsagesTable', () => {
@@ -199,6 +211,7 @@ describe('ChannelUsagesTable', () => {
       'Daily Amount Before Discount ($)',
       'Cumulative Amount ($)',
       'Provider Name',
+      'Sub-account',
       'Sync Time',
       'Actions',
     ])
@@ -613,6 +626,7 @@ describe('ChannelUsagesTable for a channel supplier', () => {
       'Daily Amount Before Discount ($)',
       'Cumulative Amount ($)',
       'Provider Name',
+      'Sub-account',
       'Sync Time',
     ])
     expect(
@@ -653,5 +667,179 @@ describe('ChannelUsagesTable for a channel supplier', () => {
       screen.queryByRole('button', { name: /^Provider/ })
     ).not.toBeInTheDocument()
     expect(billApi.getPayableBillOptions).not.toHaveBeenCalled()
+  })
+})
+
+describe('ChannelUsagesTable sub-account column', () => {
+  const subAccountUsage: PayableUsage = {
+    ...baseUsage,
+    sub_account_user_id: 9,
+    sub_account_username: 'sub-a',
+  }
+
+  it('shows the effective sub-account of each row to the administrator, a dash when there is none', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    await renderUsages([
+      subAccountUsage,
+      {
+        ...baseUsage,
+        id: 102,
+        remote_channel_name: 'own-channel',
+        sub_account_user_id: 0,
+        sub_account_username: '',
+      },
+    ])
+    await screen.findByText('gpt-dcmark-3-17')
+
+    expect(
+      cellUnder(usageRow('gpt-dcmark-3-17'), 'Sub-account')
+    ).toHaveTextContent(/^sub-a$/)
+    expect(cellUnder(usageRow('own-channel'), 'Sub-account')).toHaveTextContent(
+      /^—$/
+    )
+    expect(subAccountApi.getSubAccountOptions).not.toHaveBeenCalled()
+    expect(
+      screen.queryByRole('button', { name: /Sub-account/ })
+    ).not.toBeInTheDocument()
+  })
+})
+
+describe('ChannelUsagesTable for a provider', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 5, username: 'alice', role: ROLE.CHANNEL_SUPPLIER })
+  })
+
+  it('requests the selected sub-accounts, myself as 0, and offers the filter', async () => {
+    await renderUsages(
+      [baseUsage],
+      `/payable-bills/${defaultStringifySearch({
+        tab: 'usages',
+        subAccounts: ['0', '9'],
+      })}`
+    )
+
+    await waitFor(() =>
+      expect(billApi.listPayableUsages).toHaveBeenCalledWith({
+        p: 1,
+        page_size: 10,
+        start_date: 20261101,
+        end_date: 20261123,
+        site_ids: [],
+        provider_ids: [],
+        sub_account_ids: [0, 9],
+      })
+    )
+    expect(
+      await screen.findByRole('button', { name: /Sub-account/ })
+    ).toBeInTheDocument()
+    expect(billApi.listPayableSubAccountUsages).not.toHaveBeenCalled()
+  })
+
+  it('lists the sub-account details with the sub-account column and without a myself filter value', async () => {
+    await renderUsages(
+      [{ ...baseUsage, sub_account_user_id: 9, sub_account_username: 'sub-a' }],
+      `/payable-bills/${defaultStringifySearch({
+        tab: 'subAccountUsages',
+        subAccounts: ['0', '9'],
+      })}`,
+      true
+    )
+    await screen.findByText('gpt-dcmark-3-17')
+
+    await waitFor(() =>
+      expect(billApi.listPayableSubAccountUsages).toHaveBeenCalledWith(
+        expect.objectContaining({
+          start_date: 20261101,
+          end_date: 20261123,
+          sub_account_ids: [9],
+        })
+      )
+    )
+    expect(billApi.listPayableUsages).not.toHaveBeenCalled()
+    expect(
+      cellUnder(usageRow('gpt-dcmark-3-17'), 'Sub-account')
+    ).toHaveTextContent(/^sub-a$/)
+    expect(
+      screen.getAllByRole('columnheader').map((header) => header.textContent)
+    ).toContain('Provider Name')
+  })
+})
+
+describe('ChannelUsagesTable for a provider sub-account', () => {
+  // The sub-account's rows come without the provider, site and sub-account.
+  const ownUsage = {
+    ...baseUsage,
+    site_id: undefined,
+    site_name: undefined,
+    site_base_url: undefined,
+    pull_site_id: undefined,
+    provider_id: undefined,
+    provider_name: undefined,
+    provider_source: undefined,
+    payable_discount: undefined,
+    manual: undefined,
+  } as unknown as PayableUsage
+
+  beforeEach(() => {
+    useAuthStore.getState().auth.setUser({
+      id: 4,
+      username: 'sub',
+      role: ROLE.SUPPLIER_SUB_ACCOUNT,
+    })
+  })
+
+  it('lists the columns without the provider, sub-account, site and provider action', async () => {
+    await renderUsages([ownUsage])
+    await screen.findByText('gpt-dcmark-3-17')
+
+    expect(
+      screen.getAllByRole('columnheader').map((header) => header.textContent)
+    ).toEqual([
+      'Task ID',
+      'Bill Date',
+      'Platform Channel ID',
+      'Platform Channel Name',
+      'Third-Party Site Channel ID',
+      'Third-Party Site Channel Name',
+      'Third-Party Site Channel Status',
+      'Third-Party Site Channel Status Type',
+      'Third-Party Site Channel Group',
+      'Daily Amount Before Discount ($)',
+      'Cumulative Amount ($)',
+      'Sync Time',
+    ])
+  })
+
+  it('requests dates alone even when the URL carries other filters, and offers only the date filter', async () => {
+    await renderUsages(
+      [ownUsage],
+      `/payable-bills/${defaultStringifySearch({
+        tab: 'usages',
+        sites: ['3'],
+        providers: ['7'],
+        subAccounts: ['0'],
+      })}`
+    )
+
+    await waitFor(() =>
+      expect(billApi.listPayableUsages).toHaveBeenCalledWith({
+        p: 1,
+        page_size: 10,
+        start_date: 20261101,
+        end_date: 20261123,
+        site_ids: [],
+        provider_ids: [],
+      })
+    )
+    await screen.findByText('gpt-dcmark-3-17')
+    expect(
+      screen.queryByRole('button', { name: /Site Name|Sub-account/ })
+    ).not.toBeInTheDocument()
+    expect(billApi.getPayableBillOptions).not.toHaveBeenCalled()
+    expect(subAccountApi.getSubAccountOptions).not.toHaveBeenCalled()
   })
 })

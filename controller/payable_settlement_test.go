@@ -584,11 +584,11 @@ func TestPayableUsagesMarkUsageSettledDays(t *testing.T) {
 
 	rows := payableSettlementExportRows(t, "/api/payable_bill/usages/export?start_date=20261124&end_date=20261125", ExportPayableUsages)
 	require.Len(t, rows, 5)
-	assert.Equal(t, "计入账单", rows[0][17])
+	assert.Equal(t, "计入账单", rows[0][18])
 	counted := make([][]string, 0, len(rows)-1)
 	for _, row := range rows[1:] {
-		require.Len(t, row, 18)
-		counted = append(counted, []string{row[1], row[2], row[6], row[17]})
+		require.Len(t, row, 19)
+		counted = append(counted, []string{row[1], row[2], row[6], row[18]})
 	}
 	siteA, siteB := strconv.Itoa(f.siteA.Id), strconv.Itoa(f.siteB.Id)
 	assert.Equal(t, [][]string{
@@ -740,15 +740,15 @@ func TestPayableBillsForChannelSupplier(t *testing.T) {
 		require.NoError(t, err)
 		return file, rows
 	}
-	// 明细导出：没有站点ID、站点名称两列，金额列随之前移、仍是六位小数格式
+	// 明细导出：没有站点ID、站点名称两列，金额列随之前移、仍是六位小数格式；提供商后是子账号列
 	file, rows := export("/api/payable_bill/usages/export"+dates, ExportPayableUsages)
 	require.NotEmpty(t, rows)
 	assert.Equal(t, []string{"任务ID", "账单日期", "平台渠道ID", "平台渠道名称", "第三方站点渠道ID", "第三方站点渠道名称", "第三方站点渠道状态",
-		"第三方站点渠道状态类型", "第三方站点渠道分组", "当日金额(折前)($)", "累计金额($)", "增量说明", "提供商", "提供商来源", "同步时间", "计入账单"}, rows[0])
+		"第三方站点渠道状态类型", "第三方站点渠道分组", "当日金额(折前)($)", "累计金额($)", "增量说明", "提供商", "子账号", "提供商来源", "同步时间", "计入账单"}, rows[0])
 	exported := make([][]string, 0, len(rows)-1)
 	for _, row := range rows[1:] {
-		require.Len(t, row, 16)
-		exported = append(exported, []string{row[1], row[4], row[9], row[15]})
+		require.Len(t, row, 17)
+		exported = append(exported, []string{row[1], row[4], row[9], row[16]})
 	}
 	assert.Equal(t, [][]string{{"2026-11-25", "1", "1", "否"}, {"2026-11-25", "1", "12.345678", "是"}, {"2026-11-24", "1", "2", "是"}}, exported)
 	sheet := file.GetSheetName(0)

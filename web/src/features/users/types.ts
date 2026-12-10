@@ -66,6 +66,9 @@ export const userSchema = z.object({
   // Nil for every user that is not a supplier and for suppliers set before the
   // field existed.
   payable_discount: z.number().nullable().optional(),
+  // The username of the provider account a provider sub-account belongs to.
+  // Only present on role 4 rows, including when the provider was deleted.
+  parent_username: z.string().optional(),
 })
 export type User = z.infer<typeof userSchema>
 

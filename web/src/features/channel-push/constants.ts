@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { ChannelPushCategory } from './types'
+import type { ChannelPushCategory, ChannelPushRunType } from './types'
 
 export const CHANNEL_PUSH_QUERY_KEYS = {
   tasks: ['channel-push', 'tasks'],
@@ -64,4 +64,15 @@ export const CHANNEL_PUSH_STATUS_LABELS: Record<number, string> = {
   1: 'Enabled',
   2: 'Manually disabled',
   3: 'Auto disabled',
+}
+
+/**
+ * Type tags of the direct synchronizations of a sub-account, which belong to
+ * no task; a normal task push has none.
+ */
+export const CHANNEL_PUSH_RUN_TYPE_LABELS: Partial<
+  Record<ChannelPushRunType, string>
+> = {
+  sub_account_freeze: 'Freeze Sync',
+  sub_account_unfreeze: 'Unfreeze Sync',
 }

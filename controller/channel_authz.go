@@ -82,6 +82,11 @@ var channelReadOnlyFields = map[string]struct{}{
 	"creator_user_id":      {},
 	"creator_role":         {},
 	"creator_username":     {},
+	// Set only on listed channels.
+	"creator_parent_user_id":  {},
+	"creator_parent_username": {},
+	"read_only":               {},
+	"sub_account_frozen":      {},
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
@@ -114,6 +119,18 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	}
 	if _, ok := requestData["creator_username"]; ok {
 		channel.CreatorUsername = ""
+	}
+	if _, ok := requestData["creator_parent_user_id"]; ok {
+		channel.CreatorParentUserId = 0
+	}
+	if _, ok := requestData["creator_parent_username"]; ok {
+		channel.CreatorParentUsername = ""
+	}
+	if _, ok := requestData["read_only"]; ok {
+		channel.ReadOnly = false
+	}
+	if _, ok := requestData["sub_account_frozen"]; ok {
+		channel.SubAccountFrozen = false
 	}
 }
 

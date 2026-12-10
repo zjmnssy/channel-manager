@@ -64,6 +64,13 @@ var auditContentTemplates = map[string]string{
 	"user.reset_passkey":                   "Reset the user passkey",
 	"option.update":                        "Updated system setting ${key}",
 
+	"supplier.sub_account.create":          "Created sub-account ${username} (ID: ${id})",
+	"supplier.sub_account.update_password": "Changed the password of sub-account ${username} (ID: ${id})",
+	"supplier.sub_account.disable":         "Disabled sub-account ${username} (ID: ${id})",
+	"supplier.sub_account.enable":          "Enabled sub-account ${username} (ID: ${id})",
+	"supplier.sub_account.freeze":          "Froze the channels of sub-account ${username} (ID: ${id})",
+	"supplier.sub_account.unfreeze":        "Unfroze the channels of sub-account ${username} (ID: ${id})",
+
 	"option.passkey_domains":           "Updated Passkey domains: removed ${domains}; affected ${known}; unknown ${unknown}",
 	"option.passkey_domains_confirmed": "Confirmed removal of Passkey domains: ${domains}; affected ${known}; unknown ${unknown}",
 	"option.passkey_domains_blocked":   "Passkey domain change blocked: ${domains}; affected ${known}; unknown ${unknown}",

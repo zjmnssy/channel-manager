@@ -38,8 +38,8 @@ import (
 )
 
 type channelSupplierFixture struct {
-	root, admin, supplierA, supplierB        *model.User
-	legacy, ownA1, ownA2, otherB, adminOwned *model.Channel
+	root, admin, supplierA, supplierB, subAccountA    *model.User
+	legacy, ownA1, ownA2, otherB, adminOwned, ownSub1 *model.Channel
 }
 
 // setupChannelSupplierTest builds the users and channels shared by the channel
@@ -85,6 +85,7 @@ func setupChannelSupplierTest(t *testing.T) channelSupplierFixture {
 		supplierA: newUser("supplier-a", common.RoleChannelSupplierUser),
 		supplierB: newUser("supplier-b", common.RoleChannelSupplierUser),
 	}
+	fixture.subAccountA = newSubAccountUser(t, "sub-account-a", fixture.supplierA)
 
 	newChannel := func(name, models, tag string, priority *int64, creator *model.User) *model.Channel {
 		channel := &model.Channel{
@@ -96,6 +97,10 @@ func setupChannelSupplierTest(t *testing.T) channelSupplierFixture {
 		}
 		if creator != nil {
 			channel.CreatorUserId, channel.CreatorRole = creator.Id, creator.Role
+			// A sub-account's channel is a supplier channel as well.
+			if creator.Role == common.RoleSupplierSubAccountUser {
+				channel.CreatorRole = common.RoleChannelSupplierUser
+			}
 		}
 		require.NoError(t, channel.Insert())
 		t.Cleanup(func() { deleteChannelWithAbilities(t, channel.Id) })
@@ -107,6 +112,7 @@ func setupChannelSupplierTest(t *testing.T) channelSupplierFixture {
 	fixture.ownA2 = newChannel("own-a2", "m-a2", "", nil, fixture.supplierA)
 	fixture.otherB = newChannel("other-b", "m-b1,m-b2,m-b3", "shared", nil, fixture.supplierB)
 	fixture.adminOwned = newChannel("admin-owned", "m-admin,m-shared", "", &priority0, fixture.admin)
+	fixture.ownSub1 = newChannel("own-sub-1", "m-sub", "", nil, fixture.subAccountA)
 	return fixture
 }
 
@@ -114,6 +120,77 @@ func deleteChannelWithAbilities(t *testing.T, id int) {
 	t.Helper()
 	require.NoError(t, model.DB.Unscoped().Where("channel_id = ?", id).Delete(&model.Ability{}).Error)
 	require.NoError(t, model.DB.Unscoped().Delete(&model.Channel{}, id).Error)
+}
+
+// newSubAccountUser creates an enabled sub-account of parent, deleted when the
+// test ends.
+func newSubAccountUser(t *testing.T, username string, parent *model.User) *model.User {
+	t.Helper()
+	user := &model.User{
+		Username: username, Role: common.RoleSupplierSubAccountUser, Status: common.UserStatusEnabled,
+		AffCode: username, ParentUserId: parent.Id,
+	}
+	require.NoError(t, model.DB.Create(user).Error)
+	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(user).Error) })
+	return user
+}
+
+// subAccountChannelFixture adds to the shared fixture the other sub-accounts
+// a provider's read scope tells apart: deletedSubA, a deleted sub-account of
+// supplierA, and subAccountB, a sub-account of supplierB, each with a channel.
+// ownA1 and every sub-account's channel are under the shared tag, and ownA1,
+// ownSub1 and deletedSub1 hold an address and upstream settings, which a
+// read-only row leaves out.
+type subAccountChannelFixture struct {
+	channelSupplierFixture
+	deletedSubA, subAccountB *model.User
+	deletedSub1, otherSubB   *model.Channel
+}
+
+func setupSubAccountChannelTest(t *testing.T) subAccountChannelFixture {
+	t.Helper()
+	fixture := subAccountChannelFixture{channelSupplierFixture: setupChannelSupplierTest(t)}
+	sharedTag := "shared"
+	newSubAccountChannel := func(name, models string, creator *model.User) *model.Channel {
+		channel := &model.Channel{
+			Type: 1, Key: "sk-" + name, Name: name, Status: common.ChannelStatusEnabled,
+			Models: models, Group: "default", Tag: &sharedTag,
+			CreatorUserId: creator.Id, CreatorRole: common.RoleChannelSupplierUser,
+		}
+		require.NoError(t, channel.Insert())
+		t.Cleanup(func() { deleteChannelWithAbilities(t, channel.Id) })
+		return channel
+	}
+	fixture.deletedSubA = newSubAccountUser(t, "deleted-sub-a", fixture.supplierA)
+	fixture.deletedSub1 = newSubAccountChannel("deleted-sub-1", "m-deleted-sub", fixture.deletedSubA)
+	require.NoError(t, model.DB.Delete(fixture.deletedSubA).Error)
+	fixture.subAccountB = newSubAccountUser(t, "sub-account-b", fixture.supplierB)
+	fixture.otherSubB = newSubAccountChannel("other-sub-b", "m-sub-b", fixture.subAccountB)
+	for _, channel := range []*model.Channel{fixture.ownA1, fixture.ownSub1, fixture.deletedSub1} {
+		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
+			"tag":             sharedTag,
+			"base_url":        "https://upstream.example/" + channel.Name,
+			"setting":         `{"proxy":"http://proxy.example/` + channel.Name + `"}`,
+			"param_override":  `{"user":"` + channel.Name + `"}`,
+			"header_override": `{"X-Account":"` + channel.Name + `"}`,
+			"other":           "other-" + channel.Name,
+			"other_info":      `{"account":"` + channel.Name + `"}`,
+			"model_mapping":   `{"m":"` + channel.Name + `"}`,
+			"settings":        `{"account":"` + channel.Name + `"}`,
+		}).Error)
+	}
+	return fixture
+}
+
+// channelRowsByName sends a list or search request as actor and returns the
+// rows of the successful response by channel name, each with the fields the
+// response gives it.
+func channelRowsByName(t *testing.T, target string, actor *model.User, handler gin.HandlerFunc) map[string]map[string]any {
+	t.Helper()
+	data := channelSupplierData[struct {
+		Items []map[string]any `json:"items"`
+	}](t, target, actor, handler)
+	return lo.KeyBy(data.Items, func(row map[string]any) string { return row["name"].(string) })
 }
 
 // channelSupplierRequest runs handler as actor signed in with a dashboard
@@ -207,31 +284,45 @@ func (data channelListData) ids() []int {
 
 func TestChannelCreatorIsSetByServer(t *testing.T) {
 	fixture := setupChannelSupplierTest(t)
-	const body = `{"mode":"batch","channel":{"type":1,"name":"batch","key":"k1\nk2","models":"m","group":"default","creator_user_id":999,"creator_role":100}}`
+	const (
+		batchBody  = `{"mode":"batch","channel":{"type":1,"name":"batch","key":"k1\nk2","models":"m","group":"default","creator_user_id":999,"creator_role":100}}`
+		singleBody = `{"mode":"single","channel":{"type":1,"name":"single","key":"k1","models":"m","group":"default","creator_user_id":999,"creator_role":100}}`
+	)
 
 	for _, test := range []struct {
+		name         string
 		actor        *model.User
+		body         string
+		wantIDs      int
 		wantSupplier bool
-	}{{fixture.supplierA, true}, {fixture.admin, false}} {
-		response := channelSupplierRequest(t, http.MethodPost, "/api/channel", body, test.actor, nil, AddChannel)
-		require.Equal(t, http.StatusOK, response.Code)
-		var result struct {
-			Success bool `json:"success"`
-			Data    struct {
-				Ids []int `json:"ids"`
-			} `json:"data"`
-		}
-		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-		require.True(t, result.Success, response.Body.String())
-		require.Len(t, result.Data.Ids, 2)
-		for _, id := range result.Data.Ids {
-			t.Cleanup(func() { deleteChannelWithAbilities(t, id) })
-			stored, err := model.GetChannelById(id, false)
-			require.NoError(t, err)
-			assert.Equal(t, test.actor.Id, stored.CreatorUserId)
-			assert.Equal(t, test.actor.Role, stored.CreatorRole)
-			assert.Equal(t, test.wantSupplier, stored.IsSupplierChannel())
-		}
+		wantRole     int
+	}{
+		{name: "supplier batch", actor: fixture.supplierA, body: batchBody, wantIDs: 2, wantSupplier: true, wantRole: common.RoleChannelSupplierUser},
+		{name: "sub-account batch", actor: fixture.subAccountA, body: batchBody, wantIDs: 2, wantSupplier: true, wantRole: common.RoleChannelSupplierUser},
+		{name: "sub-account single", actor: fixture.subAccountA, body: singleBody, wantIDs: 1, wantSupplier: true, wantRole: common.RoleChannelSupplierUser},
+		{name: "administrator batch", actor: fixture.admin, body: batchBody, wantIDs: 2, wantSupplier: false, wantRole: common.RoleAdminUser},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			response := channelSupplierRequest(t, http.MethodPost, "/api/channel", test.body, test.actor, nil, AddChannel)
+			require.Equal(t, http.StatusOK, response.Code)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Ids []int `json:"ids"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			require.Len(t, result.Data.Ids, test.wantIDs)
+			for _, id := range result.Data.Ids {
+				t.Cleanup(func() { deleteChannelWithAbilities(t, id) })
+				stored, err := model.GetChannelById(id, false)
+				require.NoError(t, err)
+				assert.Equal(t, test.actor.Id, stored.CreatorUserId)
+				assert.Equal(t, test.wantRole, stored.CreatorRole)
+				assert.Equal(t, test.wantSupplier, stored.IsSupplierChannel())
+			}
+		})
 	}
 }
 
@@ -261,27 +352,37 @@ func TestChannelCreatorIsReadOnly(t *testing.T) {
 
 func TestCopiedChannelBelongsToCopier(t *testing.T) {
 	fixture := setupChannelSupplierTest(t)
-	params := gin.Params{{Key: "id", Value: strconv.Itoa(fixture.ownA1.Id)}}
 
 	for _, test := range []struct {
-		actor *model.User
-		role  int
-	}{{fixture.admin, common.RoleAdminUser}, {fixture.supplierA, common.RoleChannelSupplierUser}} {
-		response := channelSupplierRequest(t, http.MethodPost, "/api/channel/copy/"+params[0].Value, "", test.actor, params, CopyChannel)
-		require.Equal(t, http.StatusOK, response.Code)
-		var result struct {
-			Success bool `json:"success"`
-			Data    struct {
-				Id int `json:"id"`
-			} `json:"data"`
-		}
-		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
-		require.True(t, result.Success, response.Body.String())
-		t.Cleanup(func() { deleteChannelWithAbilities(t, result.Data.Id) })
-		stored, err := model.GetChannelById(result.Data.Id, false)
-		require.NoError(t, err)
-		assert.Equal(t, test.actor.Id, stored.CreatorUserId)
-		assert.Equal(t, test.role, stored.CreatorRole)
+		name         string
+		actor        *model.User
+		source       *model.Channel
+		wantRole     int
+		wantSupplier bool
+	}{
+		{name: "administrator", actor: fixture.admin, source: fixture.ownA1, wantRole: common.RoleAdminUser},
+		{name: "channel supplier", actor: fixture.supplierA, source: fixture.ownA1, wantRole: common.RoleChannelSupplierUser, wantSupplier: true},
+		{name: "provider sub-account", actor: fixture.subAccountA, source: fixture.ownSub1, wantRole: common.RoleChannelSupplierUser, wantSupplier: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			params := gin.Params{{Key: "id", Value: strconv.Itoa(test.source.Id)}}
+			response := channelSupplierRequest(t, http.MethodPost, "/api/channel/copy/"+params[0].Value, "", test.actor, params, CopyChannel)
+			require.Equal(t, http.StatusOK, response.Code)
+			var result struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Id int `json:"id"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.True(t, result.Success, response.Body.String())
+			t.Cleanup(func() { deleteChannelWithAbilities(t, result.Data.Id) })
+			stored, err := model.GetChannelById(result.Data.Id, false)
+			require.NoError(t, err)
+			assert.Equal(t, test.actor.Id, stored.CreatorUserId)
+			assert.Equal(t, test.wantRole, stored.CreatorRole)
+			assert.Equal(t, test.wantSupplier, stored.IsSupplierChannel())
+		})
 	}
 }
 
@@ -298,10 +399,17 @@ func TestSupplierListSeesOnlyOwnChannels(t *testing.T) {
 	t.Cleanup(func() { deleteChannelWithAbilities(t, adminEra.Id) })
 	const target = "/api/channel/?p=1&page_size=50"
 
+	// supplierA also lists its sub-account's channel, as a read-only row; see
+	// TestSupplierListIncludesSubAccountChannels.
 	list := channelSupplierData[channelListData](t, target, fixture.supplierA, GetAllChannels)
-	assert.ElementsMatch(t, []int{fixture.ownA1.Id, fixture.ownA2.Id}, list.ids())
-	assert.Equal(t, 2, list.Total)
-	assert.Equal(t, 2, lo.Sum(lo.Values(list.TypeCounts)))
+	assert.ElementsMatch(t, []int{fixture.ownA1.Id, fixture.ownA2.Id, fixture.ownSub1.Id}, list.ids())
+	assert.Equal(t, 3, list.Total)
+	assert.Equal(t, 3, lo.Sum(lo.Values(list.TypeCounts)))
+
+	// A sub-account sees its own channels only, never the parent's.
+	list = channelSupplierData[channelListData](t, target, fixture.subAccountA, GetAllChannels)
+	assert.ElementsMatch(t, []int{fixture.ownSub1.Id}, list.ids())
+	assert.Equal(t, 1, list.Total)
 
 	list = channelSupplierData[channelListData](t, target+"&tag_mode=true", fixture.supplierA, GetAllChannels)
 	assert.ElementsMatch(t, []int{fixture.ownA1.Id}, list.ids())
@@ -313,10 +421,11 @@ func TestSupplierListSeesOnlyOwnChannels(t *testing.T) {
 	assert.Zero(t, list.Total)
 
 	list = channelSupplierData[channelListData](t, target, fixture.admin, GetAllChannels)
-	assert.ElementsMatch(t, []int{fixture.legacy.Id, fixture.ownA1.Id, fixture.ownA2.Id, fixture.otherB.Id, fixture.adminOwned.Id, adminEra.Id}, list.ids())
-	assert.Equal(t, 6, list.Total)
+	assert.ElementsMatch(t, []int{fixture.legacy.Id, fixture.ownA1.Id, fixture.ownA2.Id, fixture.otherB.Id, fixture.adminOwned.Id, fixture.ownSub1.Id, adminEra.Id}, list.ids())
+	assert.Equal(t, 7, list.Total)
 	items := lo.KeyBy(list.Items, func(item channelListItem) int { return item.Id })
 	assert.Equal(t, "supplier-a", items[fixture.ownA1.Id].CreatorUsername)
+	assert.Equal(t, "sub-account-a", items[fixture.ownSub1.Id].CreatorUsername)
 	assert.Zero(t, items[fixture.legacy.Id].CreatorUserId)
 	assert.Empty(t, items[fixture.legacy.Id].CreatorUsername)
 
@@ -339,10 +448,18 @@ func TestSupplierSearchSeesOnlyOwnChannels(t *testing.T) {
 	fixture := setupChannelSupplierTest(t)
 	const target = "/api/channel/search?keyword="
 
+	// supplierA also finds its sub-account's channel, as a read-only row.
 	list := channelSupplierData[channelListData](t, target, fixture.supplierA, SearchChannels)
-	assert.ElementsMatch(t, []int{fixture.ownA1.Id, fixture.ownA2.Id}, list.ids())
+	assert.ElementsMatch(t, []int{fixture.ownA1.Id, fixture.ownA2.Id, fixture.ownSub1.Id}, list.ids())
+
+	list = channelSupplierData[channelListData](t, target, fixture.subAccountA, SearchChannels)
+	assert.ElementsMatch(t, []int{fixture.ownSub1.Id}, list.ids())
 
 	list = channelSupplierData[channelListData](t, target+fixture.otherB.Name, fixture.supplierA, SearchChannels)
+	assert.Empty(t, list.Items)
+	assert.Zero(t, list.Total)
+
+	list = channelSupplierData[channelListData](t, target+fixture.ownA1.Name, fixture.subAccountA, SearchChannels)
 	assert.Empty(t, list.Items)
 	assert.Zero(t, list.Total)
 
@@ -350,7 +467,7 @@ func TestSupplierSearchSeesOnlyOwnChannels(t *testing.T) {
 	assert.ElementsMatch(t, []int{fixture.ownA1.Id}, list.ids())
 
 	list = channelSupplierData[channelListData](t, target, fixture.admin, SearchChannels)
-	assert.ElementsMatch(t, []int{fixture.legacy.Id, fixture.ownA1.Id, fixture.ownA2.Id, fixture.otherB.Id, fixture.adminOwned.Id}, list.ids())
+	assert.ElementsMatch(t, []int{fixture.legacy.Id, fixture.ownA1.Id, fixture.ownA2.Id, fixture.otherB.Id, fixture.adminOwned.Id, fixture.ownSub1.Id}, list.ids())
 }
 
 func TestSupplierTagAndEnabledModelsStayInScope(t *testing.T) {
@@ -360,8 +477,273 @@ func TestSupplierTagAndEnabledModelsStayInScope(t *testing.T) {
 	assert.Equal(t, "m-a1,m-shared", channelSupplierData[string](t, tagModels, fixture.supplierA, GetTagModels))
 	assert.Equal(t, "m-b1,m-b2,m-b3", channelSupplierData[string](t, tagModels, fixture.admin, GetTagModels))
 
-	assert.ElementsMatch(t, []string{"m-a1", "m-shared", "m-a2"}, channelSupplierData[[]string](t, enabledModels, fixture.supplierA, EnabledListModels))
+	// The model options of supplierA cover its sub-account's channel, which it
+	// lists; the sub-account's cover its own channels only.
+	assert.ElementsMatch(t, []string{"m-a1", "m-shared", "m-a2", "m-sub"}, channelSupplierData[[]string](t, enabledModels, fixture.supplierA, EnabledListModels))
+	assert.ElementsMatch(t, []string{"m-sub"}, channelSupplierData[[]string](t, enabledModels, fixture.subAccountA, EnabledListModels))
 	assert.Subset(t, channelSupplierData[[]string](t, enabledModels, fixture.admin, EnabledListModels), []string{"m-legacy", "m-b1", "m-admin"})
+}
+
+// readOnlyChannelSecretFields are the fields of a channel row that can hold a
+// credential or an upstream setting; a read-only row has none of them.
+var readOnlyChannelSecretFields = []string{"key", "base_url", "setting", "param_override", "header_override", "other", "other_info", "model_mapping", "settings"}
+
+func TestSupplierListIncludesSubAccountChannels(t *testing.T) {
+	fixture := setupSubAccountChannelTest(t)
+	const target = "/api/channel/?p=1&page_size=50"
+
+	// supplierA lists its own channels and those of its sub-accounts, the
+	// deleted one included, and none of supplierB or supplierB's sub-account.
+	list := channelSupplierData[channelListData](t, target, fixture.supplierA, GetAllChannels)
+	assert.ElementsMatch(t, []int{fixture.ownA1.Id, fixture.ownA2.Id, fixture.ownSub1.Id, fixture.deletedSub1.Id}, list.ids())
+	assert.Equal(t, 4, list.Total)
+	assert.Equal(t, 4, lo.Sum(lo.Values(list.TypeCounts)))
+	list = channelSupplierData[channelListData](t, target+"&tag_mode=true", fixture.supplierA, GetAllChannels)
+	assert.ElementsMatch(t, []int{fixture.ownA1.Id, fixture.ownSub1.Id, fixture.deletedSub1.Id}, list.ids())
+	assert.Equal(t, 1, list.Total)
+	assert.Equal(t, 4, lo.Sum(lo.Values(list.TypeCounts)))
+
+	for _, mode := range []string{"", "&tag_mode=true"} {
+		rows := channelRowsByName(t, target+mode, fixture.supplierA, GetAllChannels)
+		own := rows[fixture.ownA1.Name]
+		assert.NotContains(t, own, "read_only", mode)
+		assert.Equal(t, fixture.supplierA.Username, own["creator_username"], mode)
+		// supplierA's own row shows all of these but the key, which no list
+		// shows.
+		for _, field := range readOnlyChannelSecretFields[1:] {
+			assert.NotEmpty(t, own[field], "%s %s", mode, field)
+		}
+		for _, channel := range []*model.Channel{fixture.ownSub1, fixture.deletedSub1} {
+			row := rows[channel.Name]
+			assert.Equal(t, true, row["read_only"], "%s %s", mode, channel.Name)
+			for _, field := range readOnlyChannelSecretFields {
+				assert.Empty(t, row[field], "%s %s %s", mode, channel.Name, field)
+			}
+			assert.NotContains(t, row, "creator_parent_user_id", "%s %s", mode, channel.Name)
+			assert.NotContains(t, row, "creator_parent_username", "%s %s", mode, channel.Name)
+		}
+		assert.Equal(t, fixture.subAccountA.Username, rows[fixture.ownSub1.Name]["creator_username"], mode)
+		// A deleted sub-account names no creator, which the web console shows
+		// as a deleted user.
+		assert.NotContains(t, rows[fixture.deletedSub1.Name], "creator_username", mode)
+		for name, row := range rows {
+			assert.NotContains(t, row, "sub_account_frozen", "%s %s", mode, name)
+		}
+	}
+
+	// The channels of a sub-account whose channels are frozen, deleted or not,
+	// are marked for the provider, the sub-account and an administrator.
+	for _, subAccount := range []*model.User{fixture.subAccountA, fixture.deletedSubA} {
+		require.NoError(t, model.DB.Unscoped().Model(&model.User{}).Where("id = ?", subAccount.Id).Update("channels_frozen_at", common.GetTimestamp()).Error)
+	}
+	rows := channelRowsByName(t, target, fixture.supplierA, GetAllChannels)
+	assert.Equal(t, true, rows[fixture.ownSub1.Name]["sub_account_frozen"])
+	assert.Equal(t, true, rows[fixture.deletedSub1.Name]["sub_account_frozen"])
+	assert.NotContains(t, rows[fixture.ownA1.Name], "sub_account_frozen")
+	rows = channelRowsByName(t, target, fixture.subAccountA, GetAllChannels)
+	assert.Equal(t, true, rows[fixture.ownSub1.Name]["sub_account_frozen"])
+	assert.NotContains(t, rows[fixture.ownSub1.Name], "read_only")
+	rows = channelRowsByName(t, target, fixture.admin, GetAllChannels)
+	assert.Equal(t, true, rows[fixture.ownSub1.Name]["sub_account_frozen"])
+	assert.NotContains(t, rows[fixture.otherSubB.Name], "sub_account_frozen")
+}
+
+func TestSupplierCreatorFilter(t *testing.T) {
+	fixture := setupSubAccountChannelTest(t)
+	idList := func(users ...*model.User) string {
+		return strings.Join(lo.Map(users, func(user *model.User, _ int) string { return strconv.Itoa(user.Id) }), ",")
+	}
+	supplierA, subAccountA, deletedSubA := fixture.supplierA, fixture.subAccountA, fixture.deletedSubA
+
+	for _, endpoint := range []struct {
+		name, target string
+		handler      gin.HandlerFunc
+	}{
+		{name: "list", target: "/api/channel/?p=1&page_size=50", handler: GetAllChannels},
+		{name: "search", target: "/api/channel/search?keyword=&page_size=50", handler: SearchChannels},
+	} {
+		t.Run(endpoint.name, func(t *testing.T) {
+			for _, test := range []struct {
+				filter string
+				want   []int
+			}{
+				{filter: idList(supplierA), want: []int{fixture.ownA1.Id, fixture.ownA2.Id}},
+				{filter: idList(subAccountA), want: []int{fixture.ownSub1.Id}},
+				{filter: idList(supplierA, deletedSubA), want: []int{fixture.ownA1.Id, fixture.ownA2.Id, fixture.deletedSub1.Id}},
+			} {
+				list := channelSupplierData[channelListData](t, endpoint.target+"&creator_user_ids="+test.filter, supplierA, endpoint.handler)
+				assert.ElementsMatch(t, test.want, list.ids(), test.filter)
+				assert.Equal(t, len(test.want), list.Total, test.filter)
+				assert.Equal(t, len(test.want), lo.Sum(lo.Values(list.TypeCounts)), test.filter)
+			}
+			// Filtered to supplierA itself, the shared tag holds supplierA's
+			// channel alone.
+			list := channelSupplierData[channelListData](t, endpoint.target+"&tag_mode=true&creator_user_ids="+idList(supplierA), supplierA, endpoint.handler)
+			assert.ElementsMatch(t, []int{fixture.ownA1.Id}, list.ids())
+
+			for _, test := range []struct {
+				actor  *model.User
+				filter string
+			}{
+				{actor: supplierA, filter: idList(fixture.subAccountB)},
+				{actor: supplierA, filter: idList(supplierA, fixture.supplierB)},
+				{actor: supplierA, filter: "a"},
+				{actor: fixture.admin, filter: idList(supplierA)},
+				{actor: subAccountA, filter: idList(subAccountA)},
+			} {
+				response := channelSupplierRequest(t, http.MethodGet, endpoint.target+"&creator_user_ids="+test.filter, "", test.actor, nil, endpoint.handler)
+				assert.JSONEq(t, `{"success":false,"message":"Invalid parameters","message_key":"Invalid parameters"}`, response.Body.String(), "%s %s", test.actor.Username, test.filter)
+			}
+		})
+	}
+}
+
+func TestSupplierSearchCannotProbeSubAccountSecrets(t *testing.T) {
+	fixture := setupSubAccountChannelTest(t)
+	const target = "/api/channel/search?page_size=50&keyword="
+	subAccountSecrets := []string{fixture.ownSub1.Key, "upstream.example/" + fixture.ownSub1.Name}
+
+	for _, mode := range []string{"", "&tag_mode=true"} {
+		// The key or a part of the address of a sub-account's channel finds
+		// nothing, as a key no channel has would.
+		for _, keyword := range subAccountSecrets {
+			list := channelSupplierData[channelListData](t, target+url.QueryEscape(keyword)+mode, fixture.supplierA, SearchChannels)
+			assert.Empty(t, list.Items, "%s %s", mode, keyword)
+			assert.Zero(t, list.Total, "%s %s", mode, keyword)
+		}
+		// Those of supplierA's own channel still find it.
+		for _, keyword := range []string{fixture.ownA1.Key, "upstream.example/" + fixture.ownA1.Name} {
+			list := channelSupplierData[channelListData](t, target+url.QueryEscape(keyword)+mode, fixture.supplierA, SearchChannels)
+			assert.Contains(t, list.ids(), fixture.ownA1.Id, "%s %s", mode, keyword)
+		}
+		// The name finds the sub-account's channel as a read-only row.
+		rows := channelRowsByName(t, target+fixture.ownSub1.Name+mode, fixture.supplierA, SearchChannels)
+		require.Contains(t, rows, fixture.ownSub1.Name, mode)
+		assert.Equal(t, true, rows[fixture.ownSub1.Name]["read_only"], mode)
+		for _, field := range readOnlyChannelSecretFields {
+			assert.Empty(t, rows[fixture.ownSub1.Name][field], "%s %s", mode, field)
+		}
+	}
+
+	// The sub-account and an administrator find the channel by them as before.
+	for _, actor := range []*model.User{fixture.subAccountA, fixture.admin} {
+		for _, keyword := range subAccountSecrets {
+			list := channelSupplierData[channelListData](t, target+url.QueryEscape(keyword), actor, SearchChannels)
+			assert.Equal(t, []int{fixture.ownSub1.Id}, list.ids(), "%s %s", actor.Username, keyword)
+		}
+	}
+}
+
+func TestSupplierCannotWriteSubAccountChannels(t *testing.T) {
+	fixture := setupSubAccountChannelTest(t)
+	readOnlyChannels := []*model.Channel{fixture.ownSub1, fixture.deletedSub1}
+	statesBefore := lo.Map(readOnlyChannels, func(channel *model.Channel, _ int) storedChannelState { return channelState(t, channel.Id) })
+	assertReadOnlyChannelsUnchanged := func(step string) {
+		for i, channel := range readOnlyChannels {
+			assert.Equal(t, statesBefore[i], channelState(t, channel.Id), "%s: %s", step, channel.Name)
+		}
+	}
+	ownA1Before, channelsBefore := channelState(t, fixture.ownA1.Id), countChannels(t)
+	ownA1 := strconv.Itoa(fixture.ownA1.Id)
+
+	// {id} stands for the channel ID, which is also the id path parameter.
+	for _, channel := range readOnlyChannels {
+		id := strconv.Itoa(channel.Id)
+		for _, test := range []struct {
+			name, method, target, body string
+			handler                    gin.HandlerFunc
+		}{
+			{name: "get", method: http.MethodGet, target: "/api/channel/{id}", handler: GetChannel},
+			{name: "update", method: http.MethodPut, target: "/api/channel/", body: `{"id":{id},"name":"taken-over"}`, handler: UpdateChannel},
+			{name: "update status", method: http.MethodPost, target: "/api/channel/{id}/status", body: `{"status":2}`, handler: UpdateChannelStatus},
+			{name: "delete", method: http.MethodDelete, target: "/api/channel/{id}", handler: DeleteChannel},
+			{name: "test", method: http.MethodGet, target: "/api/channel/test/{id}", handler: TestChannel},
+			{name: "update balance", method: http.MethodGet, target: "/api/channel/update_balance/{id}", handler: UpdateChannelBalance},
+			{name: "fetch upstream models", method: http.MethodGet, target: "/api/channel/fetch_models/{id}", handler: FetchUpstreamModels},
+			{name: "fetch models of a saved channel", method: http.MethodPost, target: "/api/channel/fetch_models", body: `{"channel_id":{id}}`, handler: FetchModels},
+			{name: "copy", method: http.MethodPost, target: "/api/channel/copy/{id}", handler: CopyChannel},
+			{name: "manage multi keys", method: http.MethodPost, target: "/api/channel/multi_key/manage", body: `{"channel_id":{id},"action":"get_key_status"}`, handler: ManageMultiKeys},
+			{name: "batch delete", method: http.MethodPost, target: "/api/channel/batch", body: `{"ids":[{id}]}`, handler: DeleteChannelBatch},
+			{name: "batch delete with an own channel", method: http.MethodPost, target: "/api/channel/batch", body: `{"ids":[` + ownA1 + `,{id}]}`, handler: DeleteChannelBatch},
+			{name: "batch update status", method: http.MethodPost, target: "/api/channel/status/batch", body: `{"ids":[` + ownA1 + `,{id}],"status":2}`, handler: BatchUpdateChannelStatus},
+			{name: "batch set tag", method: http.MethodPost, target: "/api/channel/batch/tag", body: `{"ids":[{id}],"tag":"taken"}`, handler: BatchSetChannelTag},
+		} {
+			response := channelSupplierRequest(t, test.method, strings.ReplaceAll(test.target, "{id}", id), strings.ReplaceAll(test.body, "{id}", id),
+				fixture.supplierA, gin.Params{{Key: "id", Value: id}}, test.handler)
+			assert.JSONEq(t, `{"success":false,"message":"Sub-account channels are read-only","message_key":"Sub-account channels are read-only"}`,
+				response.Body.String(), "%s: %s", channel.Name, test.name)
+		}
+	}
+	assertReadOnlyChannelsUnchanged("by ID")
+	assert.Equal(t, ownA1Before, channelState(t, fixture.ownA1.Id))
+	assert.Equal(t, channelsBefore, countChannels(t))
+
+	// The channel of supplierB's sub-account still looks missing to supplierA.
+	otherSubB, missing := strconv.Itoa(fixture.otherSubB.Id), strconv.Itoa(missingChannelID)
+	foreign := channelSupplierRequest(t, http.MethodGet, "/api/channel/"+otherSubB, "", fixture.supplierA, gin.Params{{Key: "id", Value: otherSubB}}, GetChannel)
+	absent := channelSupplierRequest(t, http.MethodGet, "/api/channel/"+missing, "", fixture.supplierA, gin.Params{{Key: "id", Value: missing}}, GetChannel)
+	assert.JSONEq(t, absent.Body.String(), foreign.Body.String())
+	assert.Contains(t, foreign.Body.String(), "Channel does not exist")
+
+	// A tag operation on the tag supplierA shares with its sub-accounts changes
+	// supplierA's channel alone.
+	response := channelSupplierRequest(t, http.MethodPost, "/api/channel/tag/disabled", `{"tag":"shared"}`, fixture.supplierA, nil, DisableTagChannels)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	assert.Equal(t, common.ChannelStatusManuallyDisabled, channelState(t, fixture.ownA1.Id).Channel.Status)
+	assertReadOnlyChannelsUnchanged("tag disable")
+	response = channelSupplierRequest(t, http.MethodPut, "/api/channel/tag", `{"tag":"shared","priority":9}`, fixture.supplierA, nil, EditTagChannels)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	assert.Equal(t, int64(9), channelState(t, fixture.ownA1.Id).Channel.GetPriority())
+	assertReadOnlyChannelsUnchanged("tag edit")
+	response = channelSupplierRequest(t, http.MethodPost, "/api/channel/tag/enabled", `{"tag":"shared"}`, fixture.supplierA, nil, EnableTagChannels)
+	require.Contains(t, response.Body.String(), `"success":true`)
+	assert.Equal(t, common.ChannelStatusEnabled, channelState(t, fixture.ownA1.Id).Channel.Status)
+	assertReadOnlyChannelsUnchanged("tag enable")
+}
+
+func TestAdminSeesSubAccountCreatorParent(t *testing.T) {
+	fixture := setupSubAccountChannelTest(t)
+	require.NoError(t, model.DB.Delete(fixture.supplierB).Error)
+
+	for _, endpoint := range []struct {
+		target  string
+		handler gin.HandlerFunc
+	}{
+		{target: "/api/channel/?p=1&page_size=50", handler: GetAllChannels},
+		{target: "/api/channel/search?keyword=&page_size=50", handler: SearchChannels},
+	} {
+		rows := channelRowsByName(t, endpoint.target, fixture.admin, endpoint.handler)
+		// A sub-account's channel names the sub-account's provider, even when
+		// the sub-account or the provider was deleted; a deleted sub-account
+		// names no creator, as any deleted creator.
+		for _, test := range []struct {
+			channel         *model.Channel
+			creatorUsername string
+			provider        *model.User
+		}{
+			{channel: fixture.ownSub1, creatorUsername: fixture.subAccountA.Username, provider: fixture.supplierA},
+			{channel: fixture.deletedSub1, provider: fixture.supplierA},
+			{channel: fixture.otherSubB, creatorUsername: fixture.subAccountB.Username, provider: fixture.supplierB},
+		} {
+			row := rows[test.channel.Name]
+			assert.EqualValues(t, test.provider.Id, row["creator_parent_user_id"], "%s %s", endpoint.target, test.channel.Name)
+			assert.Equal(t, test.provider.Username, row["creator_parent_username"], "%s %s", endpoint.target, test.channel.Name)
+			if test.creatorUsername == "" {
+				assert.NotContains(t, row, "creator_username", "%s %s", endpoint.target, test.channel.Name)
+			} else {
+				assert.Equal(t, test.creatorUsername, row["creator_username"], "%s %s", endpoint.target, test.channel.Name)
+			}
+		}
+		// A channel of the provider itself, of an administrator or without a
+		// creator names no provider.
+		for _, channel := range []*model.Channel{fixture.ownA1, fixture.adminOwned, fixture.legacy} {
+			assert.NotContains(t, rows[channel.Name], "creator_parent_user_id", "%s %s", endpoint.target, channel.Name)
+			assert.NotContains(t, rows[channel.Name], "creator_parent_username", "%s %s", endpoint.target, channel.Name)
+		}
+		for name, row := range rows {
+			assert.NotContains(t, row, "read_only", "%s %s", endpoint.target, name)
+		}
+	}
 }
 
 func TestChannelCreatorNameForDeletedUser(t *testing.T) {
@@ -378,8 +760,9 @@ func TestChannelCreatorNameForDeletedUser(t *testing.T) {
 }
 
 // MySQL before 8.0 may give the ID of a hard-deleted user to the next new
-// user after a restart, so a hard deletion takes the user's channels from that
-// ID. A soft deletion keeps the row, and with it the ID and the creator.
+// user after a restart, so a hard deletion takes the user's channels and
+// sub-accounts from that ID. A soft deletion keeps the row, and with it the ID
+// and the creator.
 func TestHardDeletedSupplierChannelsLoseTheirCreator(t *testing.T) {
 	fixture := setupChannelSupplierTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.UserAccessToken{}, &model.UserSession{}, &model.AuthFlow{}, &model.TwoFA{}, &model.TwoFABackupCode{},
@@ -395,6 +778,9 @@ func TestHardDeletedSupplierChannelsLoseTheirCreator(t *testing.T) {
 		model.InitChannelCache()
 	})
 	model.InitChannelCache()
+	// supplierA also has a deleted sub-account.
+	deletedSubAccount := newSubAccountUser(t, "deleted-sub-a", fixture.supplierA)
+	require.NoError(t, model.DB.Delete(deletedSubAccount).Error)
 
 	_, err := model.HardDeleteUserById(fixture.supplierA.Id)
 	require.NoError(t, err)
@@ -405,9 +791,21 @@ func TestHardDeletedSupplierChannelsLoseTheirCreator(t *testing.T) {
 		assert.Equal(t, common.RoleChannelSupplierUser, stored.CreatorRole, channel.Name)
 	}
 	assert.Equal(t, fixture.supplierB.Id, channelState(t, fixture.otherB.Id).Channel.CreatorUserId)
+	// Its sub-accounts, the deleted one included, lose their provider. They
+	// stay as they are otherwise, neither deleted nor disabled; without a
+	// provider, neither can be used again.
+	for _, subAccount := range []*model.User{fixture.subAccountA, deletedSubAccount} {
+		var stored model.User
+		require.NoError(t, model.DB.Unscoped().First(&stored, subAccount.Id).Error)
+		assert.Zero(t, stored.ParentUserId, subAccount.Username)
+		assert.Equal(t, common.RoleSupplierSubAccountUser, stored.Role, subAccount.Username)
+		assert.Equal(t, common.UserStatusEnabled, stored.Status, subAccount.Username)
+		assert.Equal(t, subAccount == deletedSubAccount, stored.DeletedAt.Valid, subAccount.Username)
+	}
 
 	// A supplier who gets the deleted supplier's ID reaches none of its
-	// channels, from the list or by ID through the memory cache.
+	// channels or its sub-accounts' channels, from the list or by ID through
+	// the memory cache.
 	reused := &model.User{Id: fixture.supplierA.Id, Username: "reused-id", Role: common.RoleChannelSupplierUser, Status: common.UserStatusEnabled, AffCode: "reused-id"}
 	require.NoError(t, model.DB.Create(reused).Error)
 	t.Cleanup(func() { require.NoError(t, model.DB.Unscoped().Delete(reused).Error) })
@@ -417,6 +815,10 @@ func TestHardDeletedSupplierChannelsLoseTheirCreator(t *testing.T) {
 	ownA1 := strconv.Itoa(fixture.ownA1.Id)
 	response := channelSupplierRequest(t, http.MethodGet, "/api/channel/test/"+ownA1, "", reused, gin.Params{{Key: "id", Value: ownA1}}, TestChannel)
 	assert.Contains(t, response.Body.String(), "Channel does not exist")
+	// The sub-account's channel looks missing too, not read-only.
+	ownSub1 := strconv.Itoa(fixture.ownSub1.Id)
+	response = channelSupplierRequest(t, http.MethodGet, "/api/channel/"+ownSub1, "", reused, gin.Params{{Key: "id", Value: ownSub1}}, GetChannel)
+	assert.JSONEq(t, `{"success":false,"message":"Channel does not exist","message_key":"Channel does not exist"}`, response.Body.String())
 
 	// A soft deletion keeps the creator.
 	_, err = model.DeleteUserById(fixture.supplierB.Id)
@@ -488,8 +890,13 @@ func TestSupplierCannotReachOtherChannelsByID(t *testing.T) {
 	assert.Equal(t, otherBBefore, channelState(t, fixture.otherB.Id))
 	assert.Equal(t, channelsBefore, countChannels(t))
 
+	// A sub-account reaches none of its parent's channels by ID either.
+	parentChannel := strconv.Itoa(fixture.ownA1.Id)
+	response := channelSupplierRequest(t, http.MethodGet, "/api/channel/"+parentChannel, "", fixture.subAccountA, gin.Params{{Key: "id", Value: parentChannel}}, GetChannel)
+	assert.Contains(t, response.Body.String(), "Channel does not exist")
+
 	params := gin.Params{{Key: "id", Value: strconv.Itoa(fixture.otherB.Id)}}
-	response := channelSupplierRequest(t, http.MethodGet, "/api/channel/"+params[0].Value, "", fixture.admin, params, GetChannel)
+	response = channelSupplierRequest(t, http.MethodGet, "/api/channel/"+params[0].Value, "", fixture.admin, params, GetChannel)
 	var adminView struct {
 		Success bool            `json:"success"`
 		Data    channelListItem `json:"data"`
@@ -624,27 +1031,44 @@ func TestSupplierTagOperationsStayInScope(t *testing.T) {
 
 func TestSupplierCannotChangeRequestPlugins(t *testing.T) {
 	fixture := setupChannelSupplierTest(t)
-	channelsBefore := countChannels(t)
-	response := channelSupplierRequest(t, http.MethodPost, "/api/channel",
-		`{"mode":"single","channel":{"type":1,"name":"bound","key":"sk-bound","models":"m","group":"default","setting":"{\"request_plugins\":[\"inst-1\"]}"}}`,
-		fixture.supplierA, nil, AddChannel)
-	assert.Contains(t, response.Body.String(), "Channel suppliers cannot change request plugins")
-	assert.Equal(t, channelsBefore, countChannels(t))
+	for _, test := range []struct {
+		name    string
+		actor   *model.User
+		channel *model.Channel
+	}{
+		{name: "channel supplier", actor: fixture.supplierA, channel: fixture.ownA1},
+		{name: "provider sub-account", actor: fixture.subAccountA, channel: fixture.ownSub1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			channelsBefore := countChannels(t)
+			response := channelSupplierRequest(t, http.MethodPost, "/api/channel",
+				`{"mode":"single","channel":{"type":1,"name":"bound","key":"sk-bound","models":"m","group":"default","setting":"{\"request_plugins\":[\"inst-1\"]}"}}`,
+				test.actor, nil, AddChannel)
+			assert.Contains(t, response.Body.String(), "Channel suppliers cannot change request plugins")
+			assert.Equal(t, channelsBefore, countChannels(t))
 
-	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.ownA1.Id).Update("setting", `{"request_plugins":["inst-1"]}`).Error)
-	ownA1 := strconv.Itoa(fixture.ownA1.Id)
-	response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"setting":"{\"request_plugins\":[]}"}`, fixture.supplierA, nil, UpdateChannel)
-	assert.Contains(t, response.Body.String(), "Channel suppliers cannot change request plugins")
-	assert.Equal(t, []string{"inst-1"}, channelState(t, fixture.ownA1.Id).Channel.GetSetting().RequestPlugins)
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", test.channel.Id).Update("setting", `{"request_plugins":["inst-1"]}`).Error)
+			channelID := strconv.Itoa(test.channel.Id)
+			response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+channelID+`,"setting":"{\"request_plugins\":[]}"}`, test.actor, nil, UpdateChannel)
+			assert.Contains(t, response.Body.String(), "Channel suppliers cannot change request plugins")
+			assert.Equal(t, []string{"inst-1"}, channelState(t, test.channel.Id).Channel.GetSetting().RequestPlugins)
 
-	params := gin.Params{{Key: "id", Value: ownA1}}
-	response = channelSupplierRequest(t, http.MethodPost, "/api/channel/copy/"+ownA1, "", fixture.supplierA, params, CopyChannel)
-	assert.Empty(t, channelState(t, createdChannelID(t, response)).Channel.GetSetting().RequestPlugins)
+			params := gin.Params{{Key: "id", Value: channelID}}
+			response = channelSupplierRequest(t, http.MethodPost, "/api/channel/copy/"+channelID, "", test.actor, params, CopyChannel)
+			copied := createdChannelID(t, response)
+			assert.Empty(t, channelState(t, copied).Channel.GetSetting().RequestPlugins)
+			copiedStored, err := model.GetChannelById(copied, false)
+			require.NoError(t, err)
+			assert.Equal(t, test.actor.Id, copiedStored.CreatorUserId)
+			assert.Equal(t, common.RoleChannelSupplierUser, copiedStored.CreatorRole)
+			assert.True(t, copiedStored.IsSupplierChannel())
 
-	// An edit that does not submit the setting leaves the binding alone.
-	response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"name":"renamed"}`, fixture.supplierA, nil, UpdateChannel)
-	assert.Contains(t, response.Body.String(), `"success":true`)
-	assert.Equal(t, "renamed", channelState(t, fixture.ownA1.Id).Channel.Name)
+			// An edit that does not submit the setting leaves the binding alone.
+			response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+channelID+`,"name":"renamed"}`, test.actor, nil, UpdateChannel)
+			assert.Contains(t, response.Body.String(), `"success":true`)
+			assert.Equal(t, "renamed", channelState(t, test.channel.Id).Channel.Name)
+		})
+	}
 }
 
 func TestSupplierChannelEditTakesOnlyExactFieldNames(t *testing.T) {
@@ -653,51 +1077,64 @@ func TestSupplierChannelEditTakesOnlyExactFieldNames(t *testing.T) {
 	t.Cleanup(func() {
 		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
 	})
-	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.ownA1.Id).Update("setting", `{"request_plugins":["inst-1"]}`).Error)
-	ownA1Before := channelState(t, fixture.ownA1.Id)
-	ownA1 := strconv.Itoa(fixture.ownA1.Id)
 
-	// The body fills the channel by field names in any letter case, while the
-	// setting and status checks read the keys as spelled; a supplier's edit
-	// with any other spelling of a field is refused whole.
-	for _, fields := range []string{
-		`"Setting":"{\"request_plugins\":[\"rp_missing\"]}"`,
-		`"Setting":"{\"request_plugins\":[\"inst-1\",\"inst-2\"]}"`,
-		`"SETTING":"{\"request_plugins\":[]}"`,
-		`"type":60,"base_url":"http://127.0.0.1:1","Setting":"{\"task_extend_plugin_keys\":[\"probe-ext\"]}"`,
-		`"Status":2`,
+	for _, test := range []struct {
+		name    string
+		actor   *model.User
+		channel *model.Channel
+	}{
+		{name: "channel supplier", actor: fixture.supplierA, channel: fixture.ownA1},
+		{name: "provider sub-account", actor: fixture.subAccountA, channel: fixture.ownSub1},
 	} {
-		response := channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,`+fields+`}`, fixture.supplierA, nil, UpdateChannel)
-		assert.JSONEq(t, `{"success":false,"message":"Invalid parameters","message_key":"Invalid parameters"}`, response.Body.String(), fields)
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", test.channel.Id).Update("setting", `{"request_plugins":["inst-1"]}`).Error)
+			channelBefore := channelState(t, test.channel.Id)
+			channelID := strconv.Itoa(test.channel.Id)
+
+			// The body fills the channel by field names in any letter case, while the
+			// setting and status checks read the keys as spelled; a supplier's edit
+			// with any other spelling of a field is refused whole.
+			for _, fields := range []string{
+				`"Setting":"{\"request_plugins\":[\"rp_missing\"]}"`,
+				`"Setting":"{\"request_plugins\":[\"inst-1\",\"inst-2\"]}"`,
+				`"SETTING":"{\"request_plugins\":[]}"`,
+				`"type":60,"base_url":"http://127.0.0.1:1","Setting":"{\"task_extend_plugin_keys\":[\"probe-ext\"]}"`,
+				`"Status":2`,
+			} {
+				response := channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+channelID+`,`+fields+`}`, test.actor, nil, UpdateChannel)
+				assert.JSONEq(t, `{"success":false,"message":"Invalid parameters","message_key":"Invalid parameters"}`, response.Body.String(), fields)
+			}
+			assert.Equal(t, channelBefore, channelState(t, test.channel.Id))
+
+			// A change of the task plugin bindings under the exact name gets the
+			// refusal of creating such a channel, before validation can tell whether
+			// that plugin exists.
+			added := channelSupplierRequest(t, http.MethodPost, "/api/channel",
+				`{"mode":"single","channel":{"type":60,"name":"gateway","key":"sk-gateway","models":"m","group":"default","base_url":"http://127.0.0.1:1","setting":"{\"task_extend_plugin_keys\":[\"probe-ext\"]}"}}`,
+				test.actor, nil, AddChannel)
+			require.Contains(t, added.Body.String(), "task_plugin.bind")
+			updated := channelSupplierRequest(t, http.MethodPut, "/api/channel/",
+				`{"id":`+channelID+`,"type":60,"base_url":"http://127.0.0.1:1","setting":"{\"request_plugins\":[\"inst-1\"],\"task_extend_plugin_keys\":[\"probe-ext\"]}"}`,
+				test.actor, nil, UpdateChannel)
+			assert.Equal(t, added.Code, updated.Code)
+			assert.JSONEq(t, added.Body.String(), updated.Body.String())
+			assert.Equal(t, channelBefore, channelState(t, test.channel.Id))
+
+			// Every field the edit form sends, spelled exactly, goes through.
+			response := channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+channelID+`,"name":"edited","type":1,"base_url":"","openai_organization":"",`+
+				`"models":"m-a1,m-shared","group":"default","model_mapping":"","priority":100,"weight":0,"test_model":"","auto_ban":1,"status_code_mapping":"",`+
+				`"tag":"shared","remark":"","setting":"{\"request_plugins\":[\"inst-1\"]}","param_override":"","header_override":"","settings":"{}","other":"",`+
+				`"multi_key_mode":"random","key_mode":"append"}`, test.actor, nil, UpdateChannel)
+			assert.Contains(t, response.Body.String(), `"success":true`)
+			assert.Equal(t, "edited", channelState(t, test.channel.Id).Channel.Name)
+		})
 	}
-	assert.Equal(t, ownA1Before, channelState(t, fixture.ownA1.Id))
-
-	// A change of the task plugin bindings under the exact name gets the
-	// refusal of creating such a channel, before validation can tell whether
-	// that plugin exists.
-	added := channelSupplierRequest(t, http.MethodPost, "/api/channel",
-		`{"mode":"single","channel":{"type":60,"name":"gateway","key":"sk-gateway","models":"m","group":"default","base_url":"http://127.0.0.1:1","setting":"{\"task_extend_plugin_keys\":[\"probe-ext\"]}"}}`,
-		fixture.supplierA, nil, AddChannel)
-	require.Contains(t, added.Body.String(), "task_plugin.bind")
-	updated := channelSupplierRequest(t, http.MethodPut, "/api/channel/",
-		`{"id":`+ownA1+`,"type":60,"base_url":"http://127.0.0.1:1","setting":"{\"request_plugins\":[\"inst-1\"],\"task_extend_plugin_keys\":[\"probe-ext\"]}"}`,
-		fixture.supplierA, nil, UpdateChannel)
-	assert.Equal(t, added.Code, updated.Code)
-	assert.JSONEq(t, added.Body.String(), updated.Body.String())
-	assert.Equal(t, ownA1Before, channelState(t, fixture.ownA1.Id))
-
-	// Every field the edit form sends, spelled exactly, goes through.
-	response := channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"name":"edited","type":1,"base_url":"","openai_organization":"",`+
-		`"models":"m-a1,m-shared","group":"default","model_mapping":"","priority":100,"weight":0,"test_model":"","auto_ban":1,"status_code_mapping":"",`+
-		`"tag":"shared","remark":"","setting":"{\"request_plugins\":[\"inst-1\"]}","param_override":"","header_override":"","settings":"{}","other":"",`+
-		`"multi_key_mode":"random","key_mode":"append"}`, fixture.supplierA, nil, UpdateChannel)
-	assert.Contains(t, response.Body.String(), `"success":true`)
-	assert.Equal(t, "edited", channelState(t, fixture.ownA1.Id).Channel.Name)
 
 	// Administrators keep the old handling of another spelling: root's edit
 	// goes through, and an administrator without sensitive_write still gets
 	// the refusal of the sensitivity check.
-	response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"Setting":"{\"request_plugins\":[\"inst-2\"]}"}`, fixture.root, nil, UpdateChannel)
+	ownA1 := strconv.Itoa(fixture.ownA1.Id)
+	response := channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"Setting":"{\"request_plugins\":[\"inst-2\"]}"}`, fixture.root, nil, UpdateChannel)
 	assert.Contains(t, response.Body.String(), `"success":true`)
 	assert.Equal(t, []string{"inst-2"}, channelState(t, fixture.ownA1.Id).Channel.GetSetting().RequestPlugins)
 	response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"Name":"renamed-by-admin"}`, fixture.admin, nil, UpdateChannel)
@@ -707,155 +1144,178 @@ func TestSupplierChannelEditTakesOnlyExactFieldNames(t *testing.T) {
 func TestSupplierCannotPreviewTaskPluginModels(t *testing.T) {
 	fixture := setupChannelSupplierTest(t)
 	pluginType := strconv.Itoa(constant.ChannelTypeTaskPlugin)
-	added := channelSupplierRequest(t, http.MethodPost, "/api/channel",
-		`{"mode":"single","channel":{"type":`+pluginType+`,"name":"plugin","key":"sk-plugin","models":"m","group":"default","setting":"{\"task_plugin_key\":\"some-plugin\"}"}}`,
-		fixture.supplierA, nil, AddChannel)
-	require.Contains(t, added.Body.String(), "task_plugin.bind")
 
-	preview := channelSupplierRequest(t, http.MethodPost, "/api/channel/fetch_models",
-		`{"type":`+pluginType+`,"task_plugin_key":"some-plugin","base_url":"http://127.0.0.1:1"}`, fixture.supplierA, nil, FetchModels)
-	assert.Equal(t, added.Code, preview.Code)
-	assert.JSONEq(t, added.Body.String(), preview.Body.String())
+	for _, test := range []struct {
+		name  string
+		actor *model.User
+	}{
+		{name: "channel supplier", actor: fixture.supplierA},
+		{name: "provider sub-account", actor: fixture.subAccountA},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			added := channelSupplierRequest(t, http.MethodPost, "/api/channel",
+				`{"mode":"single","channel":{"type":`+pluginType+`,"name":"plugin","key":"sk-plugin","models":"m","group":"default","setting":"{\"task_plugin_key\":\"some-plugin\"}"}}`,
+				test.actor, nil, AddChannel)
+			require.Contains(t, added.Body.String(), "task_plugin.bind")
+
+			preview := channelSupplierRequest(t, http.MethodPost, "/api/channel/fetch_models",
+				`{"type":`+pluginType+`,"task_plugin_key":"some-plugin","base_url":"http://127.0.0.1:1"}`, test.actor, nil, FetchModels)
+			assert.Equal(t, added.Code, preview.Code)
+			assert.JSONEq(t, added.Body.String(), preview.Body.String())
+		})
+	}
 }
 
 func TestSupplierChannelAddressesAreChecked(t *testing.T) {
 	fixture := setupChannelSupplierTest(t)
-	fetchSetting := system_setting.GetFetchSetting()
-	originalFetchSetting := *fetchSetting
-	t.Cleanup(func() { *fetchSetting = originalFetchSetting })
-	fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp = true, false
-	fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode = false, false
-	fetchSetting.DomainList, fetchSetting.IpList = nil, nil
-	fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain = []string{"80", "443"}, true
-	var hits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m-upstream"}]}`))
-	}))
-	t.Cleanup(upstream.Close)
 
-	// A supplier's channel is saved without an address fetch_setting refuses;
-	// an administrator's is saved as before.
-	channelsBefore := countChannels(t)
-	const internalChannel = `{"mode":"single","channel":{"type":1,"name":"internal","key":"sk-internal","models":"m","group":"default","base_url":"http://127.0.0.1:18080"}}`
-	response := channelSupplierRequest(t, http.MethodPost, "/api/channel", internalChannel, fixture.supplierA, nil, AddChannel)
-	assert.Contains(t, response.Body.String(), "Base URL is not allowed")
-	assert.Equal(t, channelsBefore, countChannels(t))
-	createdChannelID(t, channelSupplierRequest(t, http.MethodPost, "/api/channel", internalChannel, fixture.admin, nil, AddChannel))
-
-	ownA1, adminOwned := strconv.Itoa(fixture.ownA1.Id), strconv.Itoa(fixture.adminOwned.Id)
-	ownA1Before := channelState(t, fixture.ownA1.Id)
-	response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"setting":"{\"proxy\":\"http://127.0.0.1:1080\"}"}`, fixture.supplierA, nil, UpdateChannel)
-	assert.Contains(t, response.Body.String(), "Proxy is not allowed")
-	response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+ownA1+`,"base_url":"http://127.0.0.1:18080"}`, fixture.supplierA, nil, UpdateChannel)
-	assert.Contains(t, response.Body.String(), "Base URL is not allowed")
-	assert.Equal(t, ownA1Before, channelState(t, fixture.ownA1.Id))
-
-	// A refusal names neither the address nor the one the server resolved it
-	// to: localhost resolves to a loopback address.
-	for _, address := range []string{`"base_url":"http://localhost"`, `"setting":"{\"proxy\":\"http://localhost\"}"`} {
-		response = channelSupplierRequest(t, http.MethodPost, "/api/channel",
-			`{"mode":"single","channel":{"type":1,"name":"named","key":"sk-named","models":"m","group":"default",`+address+`}}`, fixture.supplierA, nil, AddChannel)
-		assert.Contains(t, response.Body.String(), "is not allowed: the address is not allowed by the server's fetch policy", address)
-		for _, named := range []string{"localhost", "127.0.0.1", "::1"} {
-			assert.NotContains(t, response.Body.String(), named, address)
-		}
-	}
-
-	// A model list preview is sent as a request of the asker's channel.
-	advancedCustom := `{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"/v1/models","converter":"none"}]}`
-	for _, preview := range []fetchModelsRequest{
-		{Type: constant.ChannelTypeOpenAI, Key: "sk-preview", BaseURL: &upstream.URL},
-		{Type: constant.ChannelTypeAdvancedCustom, Key: "sk-preview", BaseURL: &upstream.URL, AdvancedCustom: &advancedCustom},
-	} {
-		body, err := common.Marshal(preview)
-		require.NoError(t, err)
-		response = channelSupplierRequest(t, http.MethodPost, "/api/channel/fetch_models", string(body), fixture.supplierA, nil, FetchModels)
-		assert.Contains(t, response.Body.String(), `"success":false`)
-		assert.Zero(t, hits.Load(), preview.Type)
-		response = channelSupplierRequest(t, http.MethodPost, "/api/channel/fetch_models", string(body), fixture.admin, nil, FetchModels)
-		assert.Contains(t, response.Body.String(), `"success":true`)
-		assert.Positive(t, hits.Swap(0), preview.Type)
-	}
-
-	// Whoever starts it, a request of a supplier's channel is checked, and one
-	// of an administrator's channel goes out as before.
-	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", fixture.admin.Id).Update("setting", `{"accept_unset_model_ratio_model":true}`).Error)
-	balanceRoute := `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/dashboard/billing/credit_grants","upstream_path":"/balance","converter":"none"}]}}`
-	codexKey := `{"access_token":"at","account_id":"account"}`
-	for _, test := range []struct {
-		name, method, target, body string
-		channelType                int
-		key, settings              string
-		// supplierResponse is in the response for the supplier's channel,
-		// `"success":false` when empty.
-		supplierResponse string
-		handler          gin.HandlerFunc
+	for _, variant := range []struct {
+		name    string
+		actor   *model.User
+		channel *model.Channel
 	}{
-		{name: "fetch upstream models", method: http.MethodGet, target: "/api/channel/fetch_models/{id}", channelType: constant.ChannelTypeOpenAI, handler: FetchUpstreamModels},
-		{name: "fetch Gemini models", method: http.MethodGet, target: "/api/channel/fetch_models/{id}", channelType: constant.ChannelTypeGemini, handler: FetchUpstreamModels},
-		{name: "fetch Ollama models", method: http.MethodGet, target: "/api/channel/fetch_models/{id}", channelType: constant.ChannelTypeOllama, handler: FetchUpstreamModels},
-		{name: "Ollama version", method: http.MethodGet, target: "/api/channel/ollama/version/{id}", channelType: constant.ChannelTypeOllama, handler: OllamaVersion},
-		{name: "test", method: http.MethodGet, target: "/api/channel/test/{id}", channelType: constant.ChannelTypeOpenAI, handler: TestChannel},
-		{name: "update balance", method: http.MethodGet, target: "/api/channel/update_balance/{id}", channelType: constant.ChannelTypeOpenAI, handler: UpdateChannelBalance},
-		{name: "update Advanced Custom balance", method: http.MethodGet, target: "/api/channel/update_balance/{id}", channelType: constant.ChannelTypeAdvancedCustom, settings: balanceRoute, handler: UpdateChannelBalance},
-		{name: "detect upstream updates", method: http.MethodPost, target: "/api/channel/upstream_updates/detect", body: `{"id":{id}}`, channelType: constant.ChannelTypeOpenAI, handler: DetectChannelUpstreamModelUpdates},
-		{name: "vLLM status", method: http.MethodGet, target: "/api/channel/{id}/vllm/status", channelType: constant.ChannelTypeVLLM, supplierResponse: `"request_failed"`, handler: GetVLLMChannelStatus},
-		{name: "Codex usage", method: http.MethodGet, target: "/api/channel/{id}/codex/usage", channelType: constant.ChannelTypeCodex, key: codexKey, handler: GetCodexChannelUsage},
+		{name: "channel supplier", actor: fixture.supplierA, channel: fixture.ownA1},
+		{name: "provider sub-account", actor: fixture.subAccountA, channel: fixture.ownSub1},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			send := func(channel *model.Channel) string {
-				updates := map[string]any{"type": test.channelType, "base_url": upstream.URL, "key": "sk-" + channel.Name, "setting": "", "settings": test.settings}
-				if test.key != "" {
-					updates["key"] = test.key
+		t.Run(variant.name, func(t *testing.T) {
+			fetchSetting := system_setting.GetFetchSetting()
+			originalFetchSetting := *fetchSetting
+			t.Cleanup(func() { *fetchSetting = originalFetchSetting })
+			fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp = true, false
+			fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode = false, false
+			fetchSetting.DomainList, fetchSetting.IpList = nil, nil
+			fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain = []string{"80", "443"}, true
+			var hits atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"m-upstream"}]}`))
+			}))
+			t.Cleanup(upstream.Close)
+
+			// A supplier's channel is saved without an address fetch_setting refuses;
+			// an administrator's is saved as before.
+			channelsBefore := countChannels(t)
+			const internalChannel = `{"mode":"single","channel":{"type":1,"name":"internal","key":"sk-internal","models":"m","group":"default","base_url":"http://127.0.0.1:18080"}}`
+			response := channelSupplierRequest(t, http.MethodPost, "/api/channel", internalChannel, variant.actor, nil, AddChannel)
+			assert.Contains(t, response.Body.String(), "Base URL is not allowed")
+			assert.Equal(t, channelsBefore, countChannels(t))
+			createdChannelID(t, channelSupplierRequest(t, http.MethodPost, "/api/channel", internalChannel, fixture.admin, nil, AddChannel))
+
+			own, adminOwned := strconv.Itoa(variant.channel.Id), strconv.Itoa(fixture.adminOwned.Id)
+			channelBefore := channelState(t, variant.channel.Id)
+			response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+own+`,"setting":"{\"proxy\":\"http://127.0.0.1:1080\"}"}`, variant.actor, nil, UpdateChannel)
+			assert.Contains(t, response.Body.String(), "Proxy is not allowed")
+			response = channelSupplierRequest(t, http.MethodPut, "/api/channel/", `{"id":`+own+`,"base_url":"http://127.0.0.1:18080"}`, variant.actor, nil, UpdateChannel)
+			assert.Contains(t, response.Body.String(), "Base URL is not allowed")
+			assert.Equal(t, channelBefore, channelState(t, variant.channel.Id))
+
+			// A refusal names neither the address nor the one the server resolved it
+			// to: localhost resolves to a loopback address.
+			for _, address := range []string{`"base_url":"http://localhost"`, `"setting":"{\"proxy\":\"http://localhost\"}"`} {
+				response = channelSupplierRequest(t, http.MethodPost, "/api/channel",
+					`{"mode":"single","channel":{"type":1,"name":"named","key":"sk-named","models":"m","group":"default",`+address+`}}`, variant.actor, nil, AddChannel)
+				assert.Contains(t, response.Body.String(), "is not allowed: the address is not allowed by the server's fetch policy", address)
+				for _, named := range []string{"localhost", "127.0.0.1", "::1"} {
+					assert.NotContains(t, response.Body.String(), named, address)
 				}
-				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
-				id := strconv.Itoa(channel.Id)
-				return channelSupplierRequest(t, test.method, strings.ReplaceAll(test.target, "{id}", id), strings.ReplaceAll(test.body, "{id}", id),
-					fixture.admin, gin.Params{{Key: "id", Value: id}}, test.handler).Body.String()
 			}
+
+			// A model list preview is sent as a request of the asker's channel.
+			advancedCustom := `{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"/v1/models","converter":"none"}]}`
+			for _, preview := range []fetchModelsRequest{
+				{Type: constant.ChannelTypeOpenAI, Key: "sk-preview", BaseURL: &upstream.URL},
+				{Type: constant.ChannelTypeAdvancedCustom, Key: "sk-preview", BaseURL: &upstream.URL, AdvancedCustom: &advancedCustom},
+			} {
+				body, err := common.Marshal(preview)
+				require.NoError(t, err)
+				response = channelSupplierRequest(t, http.MethodPost, "/api/channel/fetch_models", string(body), variant.actor, nil, FetchModels)
+				assert.Contains(t, response.Body.String(), `"success":false`)
+				assert.Zero(t, hits.Load(), preview.Type)
+				response = channelSupplierRequest(t, http.MethodPost, "/api/channel/fetch_models", string(body), fixture.admin, nil, FetchModels)
+				assert.Contains(t, response.Body.String(), `"success":true`)
+				assert.Positive(t, hits.Swap(0), preview.Type)
+			}
+
+			// Whoever starts it, a request of a supplier's channel is checked, and one
+			// of an administrator's channel goes out as before.
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", fixture.admin.Id).Update("setting", `{"accept_unset_model_ratio_model":true}`).Error)
+			balanceRoute := `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/dashboard/billing/credit_grants","upstream_path":"/balance","converter":"none"}]}}`
+			codexKey := `{"access_token":"at","account_id":"account"}`
+			for _, test := range []struct {
+				name, method, target, body string
+				channelType                int
+				key, settings              string
+				// supplierResponse is in the response for the supplier's channel,
+				// `"success":false` when empty.
+				supplierResponse string
+				handler          gin.HandlerFunc
+			}{
+				{name: "fetch upstream models", method: http.MethodGet, target: "/api/channel/fetch_models/{id}", channelType: constant.ChannelTypeOpenAI, handler: FetchUpstreamModels},
+				{name: "fetch Gemini models", method: http.MethodGet, target: "/api/channel/fetch_models/{id}", channelType: constant.ChannelTypeGemini, handler: FetchUpstreamModels},
+				{name: "fetch Ollama models", method: http.MethodGet, target: "/api/channel/fetch_models/{id}", channelType: constant.ChannelTypeOllama, handler: FetchUpstreamModels},
+				{name: "Ollama version", method: http.MethodGet, target: "/api/channel/ollama/version/{id}", channelType: constant.ChannelTypeOllama, handler: OllamaVersion},
+				{name: "test", method: http.MethodGet, target: "/api/channel/test/{id}", channelType: constant.ChannelTypeOpenAI, handler: TestChannel},
+				{name: "update balance", method: http.MethodGet, target: "/api/channel/update_balance/{id}", channelType: constant.ChannelTypeOpenAI, handler: UpdateChannelBalance},
+				{name: "update Advanced Custom balance", method: http.MethodGet, target: "/api/channel/update_balance/{id}", channelType: constant.ChannelTypeAdvancedCustom, settings: balanceRoute, handler: UpdateChannelBalance},
+				{name: "detect upstream updates", method: http.MethodPost, target: "/api/channel/upstream_updates/detect", body: `{"id":{id}}`, channelType: constant.ChannelTypeOpenAI, handler: DetectChannelUpstreamModelUpdates},
+				{name: "vLLM status", method: http.MethodGet, target: "/api/channel/{id}/vllm/status", channelType: constant.ChannelTypeVLLM, supplierResponse: `"request_failed"`, handler: GetVLLMChannelStatus},
+				{name: "Codex usage", method: http.MethodGet, target: "/api/channel/{id}/codex/usage", channelType: constant.ChannelTypeCodex, key: codexKey, handler: GetCodexChannelUsage},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					send := func(channel *model.Channel) string {
+						updates := map[string]any{"type": test.channelType, "base_url": upstream.URL, "key": "sk-" + channel.Name, "setting": "", "settings": test.settings}
+						if test.key != "" {
+							updates["key"] = test.key
+						}
+						require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error)
+						id := strconv.Itoa(channel.Id)
+						return channelSupplierRequest(t, test.method, strings.ReplaceAll(test.target, "{id}", id), strings.ReplaceAll(test.body, "{id}", id),
+							fixture.admin, gin.Params{{Key: "id", Value: id}}, test.handler).Body.String()
+					}
+					hits.Store(0)
+					assert.Contains(t, send(variant.channel), cmp.Or(test.supplierResponse, `"success":false`), "supplier channel")
+					assert.Zero(t, hits.Load(), "supplier channel")
+					send(fixture.adminOwned)
+					assert.Positive(t, hits.Load(), "administrator channel")
+				})
+			}
+
+			// The scheduled upstream model check reads the channels itself.
+			checked := map[string]any{"type": constant.ChannelTypeOpenAI, "base_url": upstream.URL, "key": "sk-checked", "setting": "", "settings": `{"upstream_model_update_check_enabled":true}`}
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", variant.channel.Id).Updates(checked).Error)
 			hits.Store(0)
-			assert.Contains(t, send(fixture.ownA1), cmp.Or(test.supplierResponse, `"success":false`), "supplier channel")
-			assert.Zero(t, hits.Load(), "supplier channel")
-			send(fixture.adminOwned)
-			assert.Positive(t, hits.Load(), "administrator channel")
+			runChannelUpstreamModelUpdateTaskOnce(context.Background(), true, false, nil)
+			assert.Zero(t, hits.Load())
+			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.adminOwned.Id).Updates(checked).Error)
+			runChannelUpstreamModelUpdateTaskOnce(context.Background(), true, false, nil)
+			assert.Positive(t, hits.Swap(0))
+
+			// So does root's price sync from the channels it names, by ID or, as the
+			// web page does, as upstreams; {id} stands for the channel ID.
+			for _, body := range []string{
+				`{"channel_ids":[{id}]}`,
+				`{"upstreams":[{"id":{id},"name":"named","base_url":"` + upstream.URL + `","endpoint":""}]}`,
+			} {
+				hits.Store(0)
+				response = channelSupplierRequest(t, http.MethodPost, "/api/ratio_sync/fetch", strings.ReplaceAll(body, "{id}", own), fixture.root, nil, FetchUpstreamRatios)
+				assert.Zero(t, hits.Load(), response.Body.String())
+				channelSupplierRequest(t, http.MethodPost, "/api/ratio_sync/fetch", strings.ReplaceAll(body, "{id}", adminOwned), fixture.root, nil, FetchUpstreamRatios)
+				assert.Positive(t, hits.Load(), body)
+			}
+
+			// With its port allowed, the private address of a supplier's channel is
+			// still refused, for a reason that names no address.
+			upstreamAddress, err := url.Parse(upstream.URL)
+			require.NoError(t, err)
+			fetchSetting.AllowedPorts = []string{"80", "443", upstreamAddress.Port()}
+			hits.Store(0)
+			response = channelSupplierRequest(t, http.MethodGet, "/api/channel/fetch_models/"+own, "", variant.actor, gin.Params{{Key: "id", Value: own}}, FetchUpstreamModels)
+			assert.Contains(t, response.Body.String(), "outbound request blocked by the server's fetch policy")
+			assert.NotContains(t, response.Body.String(), "private IP address not allowed")
+			assert.Zero(t, hits.Load())
 		})
 	}
-
-	// The scheduled upstream model check reads the channels itself.
-	checked := map[string]any{"type": constant.ChannelTypeOpenAI, "base_url": upstream.URL, "key": "sk-checked", "setting": "", "settings": `{"upstream_model_update_check_enabled":true}`}
-	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.ownA1.Id).Updates(checked).Error)
-	hits.Store(0)
-	runChannelUpstreamModelUpdateTaskOnce(context.Background(), true, false, nil)
-	assert.Zero(t, hits.Load())
-	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.adminOwned.Id).Updates(checked).Error)
-	runChannelUpstreamModelUpdateTaskOnce(context.Background(), true, false, nil)
-	assert.Positive(t, hits.Swap(0))
-
-	// So does root's price sync from the channels it names, by ID or, as the
-	// web page does, as upstreams; {id} stands for the channel ID.
-	for _, body := range []string{
-		`{"channel_ids":[{id}]}`,
-		`{"upstreams":[{"id":{id},"name":"named","base_url":"` + upstream.URL + `","endpoint":""}]}`,
-	} {
-		hits.Store(0)
-		response = channelSupplierRequest(t, http.MethodPost, "/api/ratio_sync/fetch", strings.ReplaceAll(body, "{id}", ownA1), fixture.root, nil, FetchUpstreamRatios)
-		assert.Zero(t, hits.Load(), response.Body.String())
-		channelSupplierRequest(t, http.MethodPost, "/api/ratio_sync/fetch", strings.ReplaceAll(body, "{id}", adminOwned), fixture.root, nil, FetchUpstreamRatios)
-		assert.Positive(t, hits.Load(), body)
-	}
-
-	// With its port allowed, the private address of a supplier's channel is
-	// still refused, for a reason that names no address.
-	upstreamAddress, err := url.Parse(upstream.URL)
-	require.NoError(t, err)
-	fetchSetting.AllowedPorts = []string{"80", "443", upstreamAddress.Port()}
-	hits.Store(0)
-	response = channelSupplierRequest(t, http.MethodGet, "/api/channel/fetch_models/"+ownA1, "", fixture.supplierA, gin.Params{{Key: "id", Value: ownA1}}, FetchUpstreamModels)
-	assert.Contains(t, response.Body.String(), "outbound request blocked by the server's fetch policy")
-	assert.NotContains(t, response.Body.String(), "private IP address not allowed")
-	assert.Zero(t, hits.Load())
 }
 
 // forEachChannelCacheMode runs test once with channel reads going to the
@@ -904,6 +1364,12 @@ func TestSupplierChannelsNeverServeRelay(t *testing.T) {
 		assert.Nil(t, channel)
 		assert.False(t, model.IsChannelEnabledForGroupModel("default", "m-shared", fixture.ownA1.Id))
 
+		// Only a sub-account's channel serves m-sub, and it stays out of relay
+		// as the supplier channels do.
+		channel, _ = model.GetRandomSatisfiedChannel("default", "m-sub", 0, nil)
+		assert.Nil(t, channel)
+		assert.False(t, model.IsChannelEnabledForGroupModel("default", "m-sub", fixture.ownSub1.Id))
+
 		pinned := newPinRetryContext()
 		service.GetChannelConstraints(pinned).AddPin(dto.ChannelPin{ChannelId: fixture.ownA1.Id, Source: dto.PinSourceToken, Rank: dto.PinRankToken, RetryMode: dto.PinRetrySingleAttempt})
 		_, _, selectErr := service.SelectChannelForRequest(pinned, "m-shared", &service.RetryParam{Ctx: pinned, TokenGroup: "default", ModelName: "m-shared"})
@@ -919,6 +1385,11 @@ func TestSupplierChannelsNeverServeRelay(t *testing.T) {
 		require.NotNil(t, selected)
 		assert.Equal(t, fixture.adminOwned.Id, selected.Id)
 	}
+
+	// The sub-account's channel is not among the abilities that serve relay.
+	abilities, err := model.GetAllEnableAbilityWithChannels()
+	require.NoError(t, err)
+	assert.NotContains(t, lo.Map(abilities, func(ability model.AbilityWithChannel, _ int) int { return ability.ChannelId }), fixture.ownSub1.Id)
 
 	forEachChannelCacheMode(t, func(t *testing.T) {
 		seed := newPinRetryContext()
@@ -984,7 +1455,7 @@ func TestSupplierOnlyModelsStayOffCallerLists(t *testing.T) {
 	// ownA1 outranks adminOwned on m-shared; a type of its own shows whether it
 	// names the owner of m-shared.
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = ?", fixture.ownA1.Id).Update("type", constant.ChannelTypeAnthropic).Error)
-	supplierOnly := []string{"m-a1", "m-a2", "m-b1"}
+	supplierOnly := []string{"m-a1", "m-a2", "m-b1", "m-sub"}
 
 	forEachChannelCacheMode(t, func(t *testing.T) {
 		callerModels := service.GetGroupsEnabledModels([]string{"default"})

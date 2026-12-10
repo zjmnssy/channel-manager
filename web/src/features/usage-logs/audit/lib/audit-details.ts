@@ -40,6 +40,7 @@ const AUDIT_ROLE_NAMES: Record<number, string> = {
   [ROLE.GUEST]: 'guest',
   [ROLE.USER]: 'user',
   [ROLE.PLATFORM_FINANCE]: 'platform_finance',
+  [ROLE.SUPPLIER_SUB_ACCOUNT]: 'supplier_sub_account',
   [ROLE.CHANNEL_SUPPLIER]: 'channel_supplier',
   [ROLE.ADMIN]: 'admin',
   [ROLE.SUPER_ADMIN]: 'root',
@@ -507,7 +508,7 @@ export function buildAuditDetails(
   }
   if (
     typeof summaryParams.role === 'number' &&
-    [0, 1, 3, 5, 10, 100].includes(summaryParams.role)
+    [0, 1, 3, 4, 5, 10, 100].includes(summaryParams.role)
   ) {
     summaryParams.role = AUDIT_ROLE_NAMES[summaryParams.role]
   }
@@ -546,7 +547,7 @@ export function buildAuditDetails(
     actor = actorName ? `${actorName} (ID: ${actorId})` : `ID: ${actorId}`
   }
   let actorRole = ''
-  if ([1, 3, 5, 10, 100].includes(entry.actor_role)) {
+  if ([1, 3, 4, 5, 10, 100].includes(entry.actor_role)) {
     actorRole = AUDIT_ROLE_NAMES[entry.actor_role]
   }
   const authMethod =
@@ -609,7 +610,7 @@ export function buildAuditDetails(
   }
   if (
     typeof params.role === 'number' &&
-    [0, 1, 3, 5, 10, 100].includes(params.role)
+    [0, 1, 3, 4, 5, 10, 100].includes(params.role)
   ) {
     params.role = AUDIT_ROLE_NAMES[params.role]
   }

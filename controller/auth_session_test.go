@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,4 +153,121 @@ func TestSessionLimitDoesNotRecordRejectedLoginAsSuccessful(t *testing.T) {
 	var stored model.User
 	require.NoError(t, db.First(&stored, user.Id).Error)
 	assert.Equal(t, previousLastLoginAt, stored.LastLoginAt)
+}
+
+const subAccountTestPassword = "sub-account-password"
+
+// setupSubAccountAuthSessionTest creates an enabled channel supplier and a
+// provider sub-account under it, both signing in with subAccountTestPassword.
+func setupSubAccountAuthSessionTest(t *testing.T) (*model.User, *model.User) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousRedis, previousSecret := common.RedisEnabled, common.SessionSecret
+	previousPasswordLogin, previousEncryption := common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.AuditLog{}))
+	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	common.RedisEnabled, common.SessionSecret = false, "sub-account-auth-session-test-secret"
+	common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = true, false
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.RedisEnabled, common.SessionSecret = previousRedis, previousSecret
+		common.PasswordLoginEnabled, common.PasswordLoginEncryptionEnabled = previousPasswordLogin, previousEncryption
+		if connection, err := db.DB(); err == nil {
+			_ = connection.Close()
+		}
+	})
+	password, err := common.Password2Hash(subAccountTestPassword)
+	require.NoError(t, err)
+	parent := &model.User{Username: "auth-parent", Password: password, Role: common.RoleChannelSupplierUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "auth-parent"}
+	require.NoError(t, db.Create(parent).Error)
+	sub := &model.User{Username: "auth-sub", Password: password, Role: common.RoleSupplierSubAccountUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "auth-sub", ParentUserId: parent.Id}
+	require.NoError(t, db.Create(sub).Error)
+	return parent, sub
+}
+
+// TestSubAccountSignInFollowsParent: a provider sub-account signs in with its
+// password only while its parent is available. Otherwise the sign-in fails
+// after the password check, names the parent as the cause and issues no
+// session.
+func TestSubAccountSignInFollowsParent(t *testing.T) {
+	parent, sub := setupSubAccountAuthSessionTest(t)
+	router := gin.New()
+	router.POST("/api/user/login", Login)
+	signIn := func() (bool, string, string) {
+		request := httptest.NewRequest(http.MethodPost, "/api/user/login", strings.NewReader(`{"username":"auth-sub","password":"`+subAccountTestPassword+`"}`))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		require.Equal(t, http.StatusOK, response.Code)
+		var body struct {
+			Success    bool   `json:"success"`
+			Message    string `json:"message"`
+			MessageKey string `json:"message_key"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+		return body.Success, body.Message, body.MessageKey
+	}
+	countSessions := func() int64 {
+		var count int64
+		require.NoError(t, model.DB.Model(&model.UserSession{}).Where("user_id = ?", sub.Id).Count(&count).Error)
+		return count
+	}
+
+	success, message, _ := signIn()
+	require.True(t, success, message)
+	sessions := countSessions()
+	require.EqualValues(t, 1, sessions)
+
+	require.NoError(t, model.DB.Model(parent).Update("status", common.UserStatusDisabled).Error)
+	success, message, messageKey := signIn()
+	assert.False(t, success)
+	assert.Equal(t, "The parent provider account is unavailable, so this sub-account cannot sign in", message)
+	assert.Equal(t, message, messageKey, "the web console translates the message key")
+	assert.Equal(t, sessions, countSessions())
+}
+
+// TestSubAccountRefreshFollowsParent: refreshing a provider sub-account's
+// session fails while its parent is disabled, without revoking or rotating the
+// session, so the same refresh token works again once the parent is restored.
+func TestSubAccountRefreshFollowsParent(t *testing.T) {
+	parent, sub := setupSubAccountAuthSessionTest(t)
+	bundle, err := service.CreateLoginSession(sub.Id, "password", "127.0.0.1", "sub-account-refresh-test")
+	require.NoError(t, err)
+	issued, err := model.GetUserSessionBySID(bundle.Session.SID)
+	require.NoError(t, err)
+	refresh := func() (int, bool, string) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/user/auth/refresh", nil)
+		c.Request.Header.Set("X-Auth-Session", bundle.Session.SID)
+		c.Request.AddCookie(&http.Cookie{Name: service.RefreshCookieName, Value: bundle.RefreshToken})
+		RefreshAuth(c)
+		var body struct {
+			Success bool   `json:"success"`
+			Code    string `json:"code"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
+		return recorder.Code, body.Success, body.Code
+	}
+
+	require.NoError(t, model.DB.Model(parent).Update("status", common.UserStatusDisabled).Error)
+	status, success, code := refresh()
+	assert.Equal(t, http.StatusUnauthorized, status)
+	assert.False(t, success)
+	assert.Equal(t, "AUTH_SESSION_REVOKED", code)
+	stored, err := model.GetUserSessionBySID(bundle.Session.SID)
+	require.NoError(t, err)
+	assert.Equal(t, model.UserSessionStatusActive, stored.Status, "the parent's state never revokes the session")
+	assert.Equal(t, issued.RefreshHash, stored.RefreshHash, "a refused refresh does not rotate the session")
+
+	require.NoError(t, model.DB.Model(parent).Update("status", common.UserStatusEnabled).Error)
+	status, success, _ = refresh()
+	assert.Equal(t, http.StatusOK, status)
+	assert.True(t, success)
 }

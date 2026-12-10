@@ -203,6 +203,8 @@ const (
 	RoleCommonUser = 1
 	// RolePlatformFinanceUser only views and exports the daily receivable bills and the provider bills.
 	RolePlatformFinanceUser = 3
+	// RoleSupplierSubAccountUser is a provider sub-account created by a channel supplier. It manages only the channels it created; its parent account may only view those channels and freeze them.
+	RoleSupplierSubAccountUser = 4
 	// RoleChannelSupplierUser can manage only the channels it created.
 	RoleChannelSupplierUser = 5
 	RoleAdminUser           = 10
@@ -210,7 +212,7 @@ const (
 )
 
 func IsValidateRole(role int) bool {
-	return role == RoleGuestUser || role == RoleCommonUser || role == RolePlatformFinanceUser || role == RoleChannelSupplierUser || role == RoleAdminUser || role == RoleRootUser
+	return role == RoleGuestUser || role == RoleCommonUser || role == RolePlatformFinanceUser || role == RoleSupplierSubAccountUser || role == RoleChannelSupplierUser || role == RoleAdminUser || role == RoleRootUser
 }
 
 var (

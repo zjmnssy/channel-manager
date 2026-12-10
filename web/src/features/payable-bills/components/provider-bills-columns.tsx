@@ -20,19 +20,17 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DiscountValue } from '@/components/discount-value'
-import { StatusBadge } from '@/components/status-badge'
 import { TruncatedText } from '@/components/truncated-text'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import { formatBillDate } from '@/features/receivable-bills/lib/bill-date'
-import { useIsChannelSupplier, useIsSuperAdmin } from '@/hooks/use-admin'
+import {
+  useIsChannelSupplier,
+  useIsSuperAdmin,
+  useIsSupplierSubAccount,
+} from '@/hooks/use-admin'
 
 import { SETTLEMENT_METHOD_LABEL_KEYS } from '../constants'
 import type { PayableProviderBill } from '../types'
+import { BillDiscountCell, IncompleteAmountBadge } from './bill-cells'
 import { ResettleProviderBillButton } from './resettle-provider-bill-button'
 
 const EMPTY = '—'
@@ -44,8 +42,11 @@ export function useProviderBillsColumns(): ColumnDef<PayableProviderBill>[] {
   // Only the super administrator re-settles bills; platform finance and
   // channel suppliers only read them.
   const superAdmin = useIsSuperAdmin()
+  // A provider sub-account's bills have only the date and the amount before
+  // discount.
+  const subAccount = useIsSupplierSubAccount()
 
-  return useMemo<ColumnDef<PayableProviderBill>[]>(
+  const columns = useMemo<ColumnDef<PayableProviderBill>[]>(
     () => [
       {
         accessorKey: 'bill_date',
@@ -95,38 +96,7 @@ export function useProviderBillsColumns(): ColumnDef<PayableProviderBill>[] {
       {
         accessorKey: 'discount',
         header: t('Discount (Payable)'),
-        cell: ({ row }) => {
-          const bill = row.original
-          if (bill.discount_mixed) {
-            return (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <span
-                      className='underline decoration-dotted underline-offset-4'
-                      tabIndex={0}
-                    />
-                  }
-                >
-                  {t('Multiple')}
-                </TooltipTrigger>
-                <TooltipContent className='max-w-xs'>
-                  {t('The rows of this day have different discounts')}
-                </TooltipContent>
-              </Tooltip>
-            )
-          }
-          if (bill.discount_missing) {
-            return <span className='text-muted-foreground'>{t('Not set')}</span>
-          }
-          // No row of the day has consumption, so there is no discount to show.
-          if (bill.discount === null) return EMPTY
-          return (
-            <span className='tabular-nums'>
-              <DiscountValue value={bill.discount} />
-            </span>
-          )
-        },
+        cell: ({ row }) => <BillDiscountCell bill={row.original} />,
       },
       {
         accessorKey: 'payable_amount',
@@ -138,24 +108,7 @@ export function useProviderBillsColumns(): ColumnDef<PayableProviderBill>[] {
             <div className='flex flex-wrap items-center gap-1.5'>
               <span className='tabular-nums'>{bill.payable_amount}</span>
               {/* Rows without a discount add nothing to the payable amount. */}
-              {bill.discount_missing && (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={<span className='inline-flex' tabIndex={0} />}
-                  >
-                    <StatusBadge
-                      label={t('Incomplete amount')}
-                      variant='warning'
-                      copyable={false}
-                    />
-                  </TooltipTrigger>
-                  <TooltipContent className='max-w-xs'>
-                    {t(
-                      'Some rows have no discount and are not included in the payable amount'
-                    )}
-                  </TooltipContent>
-                </Tooltip>
-              )}
+              {bill.discount_missing && <IncompleteAmountBadge />}
             </div>
           )
         },
@@ -174,4 +127,13 @@ export function useProviderBillsColumns(): ColumnDef<PayableProviderBill>[] {
     ],
     [t, supplier, superAdmin]
   )
+
+  return useMemo(() => {
+    if (!subAccount) return columns
+    return columns.filter(
+      (column) =>
+        'accessorKey' in column &&
+        (column.accessorKey === 'bill_date' || column.accessorKey === 'amount')
+    )
+  }, [columns, subAccount])
 }

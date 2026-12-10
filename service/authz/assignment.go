@@ -10,7 +10,7 @@ var resolveSubjectRoles = func(userID int, systemRole int) []string {
 		return []string{BuiltInRoleRoot}
 	case systemRole >= common.RoleAdminUser:
 		return []string{BuiltInRoleAdmin}
-	case systemRole == common.RoleChannelSupplierUser:
+	case systemRole == common.RoleChannelSupplierUser, systemRole == common.RoleSupplierSubAccountUser:
 		return []string{BuiltInRoleChannelSupplier}
 	default:
 		return nil

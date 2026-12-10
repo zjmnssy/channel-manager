@@ -304,14 +304,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           </DropdownMenuItem>
         )}
 
-        {!isAdmin && user.role !== USER_ROLE.PLATFORM_FINANCE && (
-          <DropdownMenuItem onClick={() => handleManage('promote')}>
-            {t('Promote')}
-            <DropdownMenuShortcut>
-              <ArrowUp size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
-        )}
+        {!isAdmin &&
+          user.role !== USER_ROLE.PLATFORM_FINANCE &&
+          user.role !== USER_ROLE.SUPPLIER_SUB_ACCOUNT && (
+            <DropdownMenuItem onClick={() => handleManage('promote')}>
+              {t('Promote')}
+              <DropdownMenuShortcut>
+                <ArrowUp size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
 
         {viewerIsRoot && user.role === USER_ROLE.USER && (
           <DropdownMenuItem

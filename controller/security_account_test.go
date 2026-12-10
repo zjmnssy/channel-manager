@@ -35,6 +35,34 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestSubAccountCannotDeleteSelf(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	parent := &model.User{Username: "sub-account-delete-parent", Password: "parent-password", Role: common.RoleChannelSupplierUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "sub-account-delete-parent-aff"}
+	require.NoError(t, model.DB.Create(parent).Error)
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"role": common.RoleSupplierSubAccountUser, "parent_user_id": parent.Id}).Error)
+	operation := service.VerificationOperation{Scope: service.VerificationScopeAccountDelete}
+	proof := issueSecurityEnrollmentProof(t, identity, operation, service.VerificationMethodPassword)
+
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodDelete, "/api/user/self", nil)
+	c.Request.Header.Set("X-Security-Proof", proof)
+	c.Set("id", identity.UserID)
+	c.Set("role", common.RoleSupplierSubAccountUser)
+	c.Set("session_id", identity.SessionID)
+	c.Set("auth_version", identity.UserAuthVersion)
+	c.Set("session_version", identity.SessionVersion)
+	DeleteSelf(c)
+
+	assert.Contains(t, response.Body.String(), `"success":false`)
+	assert.Contains(t, response.Body.String(), "A provider sub-account cannot delete itself. Contact its provider")
+	stored, err := model.GetUserById(user.Id, false)
+	require.NoError(t, err)
+	assert.False(t, stored.DeletedAt.Valid)
+	_, err = service.ConsumeOperationProof(proof, identity, operation)
+	assert.NoError(t, err, "the rejected request must not consume the proof")
+}
+
 func TestSecurityAccountDeletionRequiresScopedProof(t *testing.T) {
 	for _, scenario := range []string{"missing", "wrong scope", "expired", "consumed", "other session", "other account", "password disabled", "factor added"} {
 		t.Run(scenario, func(t *testing.T) {

@@ -116,20 +116,27 @@ type User struct {
 	// fraction of the list price; nil means none was set. Only the super
 	// administrator sets it, and it stays when the user stops being a supplier.
 	PayableDiscount *float64 `json:"payable_discount" gorm:"column:payable_discount"`
+	// ParentUserId is the channel supplier that owns this provider sub-account;
+	// 0 for a user that is not a sub-account.
+	ParentUserId       int    `json:"parent_user_id" gorm:"not null;default:0;index"`
+	ChannelsFrozenAt   int64  `json:"channels_frozen_at" gorm:"bigint;not null;default:0"`
+	PlatformDisabledAt int64  `json:"platform_disabled_at" gorm:"bigint;not null;default:0"`
+	ParentUsername     string `json:"parent_username,omitempty" gorm:"-"`
 }
 
 func (user *User) ToBaseUser() *UserBase {
 	cache := &UserBase{
-		Id:          user.Id,
-		Group:       user.Group,
-		Quota:       user.Quota,
-		Status:      user.Status,
-		Role:        user.Role,
-		Username:    user.Username,
-		Setting:     user.Setting,
-		Email:       user.Email,
-		AuthVersion: user.AuthVersion,
-		CacheSchema: userCacheSchemaVersion,
+		Id:           user.Id,
+		Group:        user.Group,
+		Quota:        user.Quota,
+		Status:       user.Status,
+		Role:         user.Role,
+		Username:     user.Username,
+		Setting:      user.Setting,
+		Email:        user.Email,
+		AuthVersion:  user.AuthVersion,
+		CacheSchema:  userCacheSchemaVersion,
+		ParentUserId: user.ParentUserId,
 	}
 	return cache
 }
@@ -275,7 +282,7 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 			"setting":    true,
 		}
 	}
-	// 普通用户不包含admin区域
+	// 管理员以下的所有角色都不包含 admin 区域，共用上面的默认配置。
 
 	// 转换为JSON字符串
 	configBytes, err := common.Marshal(defaultConfig)
@@ -508,6 +515,42 @@ func SearchUsers(keyword string, group string, role *int, status *int, startIdx 
 	return users, total, nil
 }
 
+// FillParentUsernames fills ParentUsername for rows that belong to a provider,
+// so the user list can show whose sub-account a row is. The lookup includes
+// deleted parents: a sub-account row stays in the list after its provider is
+// gone, and the console still names it.
+func FillParentUsernames(users []*User) error {
+	parentIDs := make([]int, 0, len(users))
+	seen := make(map[int]struct{}, len(users))
+	for _, user := range users {
+		if user == nil || user.ParentUserId <= 0 {
+			continue
+		}
+		if _, ok := seen[user.ParentUserId]; ok {
+			continue
+		}
+		seen[user.ParentUserId] = struct{}{}
+		parentIDs = append(parentIDs, user.ParentUserId)
+	}
+	if len(parentIDs) == 0 {
+		return nil
+	}
+	var parents []User
+	if err := DB.Unscoped().Select("id", "username").Where("id IN ?", parentIDs).Find(&parents).Error; err != nil {
+		return err
+	}
+	usernames := make(map[int]string, len(parents))
+	for _, parent := range parents {
+		usernames[parent.Id] = parent.Username
+	}
+	for _, user := range users {
+		if user != nil && user.ParentUserId > 0 {
+			user.ParentUsername = usernames[user.ParentUserId]
+		}
+	}
+	return nil
+}
+
 func GetUserById(id int, selectAll bool) (*User, error) {
 	if id == 0 {
 		return nil, common.NewMessage("ID is empty!")
@@ -538,6 +581,7 @@ func GetSelfUserById(id int) (*User, error) {
 		"group", "quota", "used_quota", "request_count", "aff_code", "aff_count",
 		"aff_quota", "aff_history", "inviter_id", "linux_do_id", "setting",
 		"stripe_customer", "auth_version",
+		"channels_frozen_at",
 		"CASE WHEN password <> '' THEN 1 ELSE 0 END AS has_password",
 	}).First(&profile, "id = ?", id).Error
 	profile.User.HasPassword = profile.HasPassword
@@ -836,6 +880,9 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 			return err
 		}
 	}
+	// The provider link, the freeze and the platform's disable of a
+	// sub-account are written only by their own operations, so a copy read
+	// earlier never brings their old values back.
 	if err = tx.Model(&current).Omit(
 		"access_token",
 		"quota",
@@ -845,6 +892,9 @@ func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
 		"aff_quota",
 		"aff_history",
 		"auth_version",
+		"parent_user_id",
+		"channels_frozen_at",
+		"platform_disabled_at",
 	).Updates(newUser).Error; err != nil {
 		return err
 	}
@@ -1031,6 +1081,12 @@ func (user *User) HardDelete() (int64, error) {
 		// created under the ID. They lose their creator instead; the creator
 		// role, which keeps a supplier's channel out of relay, stays.
 		if err := tx.Model(&Channel{}).Where("creator_user_id = ?", user.Id).Update("creator_user_id", 0).Error; err != nil {
+			return err
+		}
+		// For the same reason the user's sub-accounts, deleted ones included,
+		// lose their provider; nothing else of them changes. A sub-account
+		// without a provider can never be used again.
+		if err := tx.Unscoped().Model(&User{}).Where("role = ? AND parent_user_id = ?", common.RoleSupplierSubAccountUser, user.Id).Update("parent_user_id", 0).Error; err != nil {
 			return err
 		}
 		return tx.Unscoped().Delete(user).Error

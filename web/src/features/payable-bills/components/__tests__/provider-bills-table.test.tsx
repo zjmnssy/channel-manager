@@ -38,6 +38,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as subAccountApi from '@/features/sub-accounts/api'
 import { ROLE } from '@/lib/roles'
 import { payableBillsSearchSchema } from '@/routes/_authenticated/payable-bills/index'
 import { useAuthStore } from '@/stores/auth-store'
@@ -47,10 +48,13 @@ import type {
   ApiResponse,
   PayableProviderBill,
   PayableProviderBillPage,
+  PayableSubAccountBill,
 } from '../../types'
 import { ProviderBillsTable } from '../provider-bills-table'
+import { SubAccountBillsTable } from '../sub-account-bills-table'
 
 vi.mock('../../api')
+vi.mock('@/features/sub-accounts/api')
 
 const baseBill: PayableProviderBill = {
   bill_date: 20261123,
@@ -186,6 +190,8 @@ afterEach(() => {
   vi.mocked(billApi.listPayableProviderBills).mockReset()
   vi.mocked(billApi.getPayableBillOptions).mockReset()
   vi.mocked(billApi.exportPayableProviderBills).mockReset()
+  vi.mocked(billApi.listPayableSubAccountBills).mockReset()
+  vi.mocked(subAccountApi.getSubAccountOptions).mockReset()
 })
 
 describe('ProviderBillsTable', () => {
@@ -630,6 +636,178 @@ describe('ProviderBillsTable for platform finance', () => {
     ])
     expect(
       screen.queryByRole('button', { name: 'Re-settle' })
+    ).not.toBeInTheDocument()
+  })
+})
+
+describe('ProviderBillsTable for a provider sub-account', () => {
+  // A sub-account's bills have only the bill date and the amount.
+  const ownBills = [
+    { bill_date: 20261123, amount: '12.345678' },
+    { bill_date: 20261122, amount: '3.000000' },
+  ] as unknown as PayableProviderBill[]
+
+  beforeEach(() => {
+    useAuthStore.getState().auth.setUser({
+      id: 4,
+      username: 'sub',
+      role: ROLE.SUPPLIER_SUB_ACCOUNT,
+    })
+  })
+
+  it('lists only the bill date and the amount before discount', async () => {
+    await renderBills(ownBills)
+    await screen.findByText('12.345678')
+
+    expect(
+      screen.getAllByRole('columnheader').map((header) => header.textContent)
+    ).toEqual(['Bill Date', 'Amount Before Discount ($)'])
+    expect(screen.getByText('3.000000')).toBeInTheDocument()
+    expect(screen.queryByText('Unknown provider')).not.toBeInTheDocument()
+  })
+
+  it('offers only the date filter and never loads any options', async () => {
+    await renderBills(ownBills)
+    await screen.findByText('12.345678')
+
+    expect(
+      screen.queryByRole('button', { name: /Site Name|Provider|Sub-account/ })
+    ).not.toBeInTheDocument()
+    expect(billApi.getPayableBillOptions).not.toHaveBeenCalled()
+    expect(subAccountApi.getSubAccountOptions).not.toHaveBeenCalled()
+  })
+})
+
+describe('SubAccountBillsTable', () => {
+  const bills: PayableSubAccountBill[] = [
+    {
+      bill_date: 20261123,
+      sub_account_user_id: 9,
+      sub_account_username: 'sub-a',
+      amount: '10.000000',
+      discount: 0.8,
+      discount_mixed: false,
+      discount_missing: false,
+      payable_amount: '8.000000',
+    },
+    {
+      bill_date: 20261123,
+      sub_account_user_id: 10,
+      sub_account_username: 'sub-b',
+      amount: '5.000000',
+      discount: null,
+      discount_mixed: false,
+      discount_missing: true,
+      payable_amount: '0.000000',
+    },
+    {
+      bill_date: 20261122,
+      sub_account_user_id: 9,
+      sub_account_username: 'sub-a',
+      amount: '7.000000',
+      discount: null,
+      discount_mixed: true,
+      discount_missing: false,
+      payable_amount: '5.600000',
+    },
+  ]
+
+  async function renderSubAccountBills(
+    initialUrl = '/payable-bills/?tab=subAccountBills'
+  ) {
+    vi.mocked(billApi.listPayableSubAccountBills).mockResolvedValue({
+      success: true,
+      data: { items: bills, total: bills.length, page: 1, page_size: 10 },
+    })
+    vi.mocked(subAccountApi.getSubAccountOptions).mockResolvedValue([
+      { id: 9, username: 'sub-a', display_name: '', deleted: false },
+      { id: 10, username: 'sub-b', display_name: '', deleted: true },
+    ])
+    const i18n = createInstance()
+    await i18n.init({ lng: 'en', resources: {}, initAsync: false })
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    clients.push(client)
+    const root = createRootRoute()
+    const auth = createRoute({
+      getParentRoute: () => root,
+      id: '_authenticated',
+    })
+    const pageRoute = createRoute({
+      getParentRoute: () => auth,
+      path: 'payable-bills/',
+      validateSearch: payableBillsSearchSchema,
+      component: SubAccountBillsTable,
+    })
+    const router = createRouter({
+      routeTree: root.addChildren([auth.addChildren([pageRoute])]),
+      history: createMemoryHistory({ initialEntries: [initialUrl] }),
+    })
+    await router.load()
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+  }
+
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 5, username: 'alice', role: ROLE.CHANNEL_SUPPLIER })
+  })
+
+  it('lists a bill per date and sub-account with the discount states of the provider bills', async () => {
+    await renderSubAccountBills()
+    await screen.findByText('10.000000')
+
+    expect(
+      screen.getAllByRole('columnheader').map((header) => header.textContent)
+    ).toEqual([
+      'Bill Date',
+      'Sub-account',
+      'Amount Before Discount ($)',
+      'Discount (Payable)',
+      'Payable Amount ($)',
+      'Note',
+    ])
+    const rows = screen.getAllByRole('row').slice(1)
+    expect(rows).toHaveLength(3)
+    expect(within(rows[0]).getByText('sub-a')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('8.000000')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('sub-b')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Not set')).toBeInTheDocument()
+    expect(within(rows[1]).getByText('Incomplete amount')).toBeInTheDocument()
+    expect(within(rows[2]).getByText('Multiple')).toBeInTheDocument()
+    expect(within(rows[0]).queryByText('Incomplete amount')).toBeNull()
+  })
+
+  it('requests the selected sub-accounts without myself, and offers only sub-accounts', async () => {
+    await renderSubAccountBills(
+      `/payable-bills/${defaultStringifySearch({
+        tab: 'subAccountBills',
+        subAccounts: ['0', '9'],
+      })}`
+    )
+    await screen.findByText('10.000000')
+
+    await waitFor(() =>
+      expect(billApi.listPayableSubAccountBills).toHaveBeenCalledWith(
+        expect.objectContaining({
+          start_date: 20261101,
+          end_date: 20261123,
+          sub_account_ids: [9],
+        })
+      )
+    )
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /Sub-account/ }))
+    expect(await screen.findByRole('option', { name: /sub-a/ })).toBeVisible()
+    expect(
+      screen.queryByRole('option', { name: /Myself/ })
     ).not.toBeInTheDocument()
   })
 })

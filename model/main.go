@@ -379,6 +379,7 @@ func migrateDB() error {
 		&ThirdPartySite{},
 		&ChannelPushTask{}, &ChannelPushTaskSupplier{},
 		&ChannelPushRun{}, &ChannelPushRunSupplier{},
+		&ChannelPushSubAccountSync{},
 		&ReceivableBill{}, &ReceivableBillHour{}, &ReceivableBillReminder{},
 		&PayablePullTask{}, &PayablePullSite{}, &PayableChannelUsage{}, &PayableProviderOverride{},
 		&PayableSettlementMethod{}, &PayableUsageSettlement{},

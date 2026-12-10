@@ -20,19 +20,28 @@ import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { siteDisplayName } from '@/features/receivable-bills/lib/site-name'
+import { getSubAccountOptions } from '@/features/sub-accounts/api'
+import { SUB_ACCOUNT_QUERY_KEYS } from '@/features/sub-accounts/constants'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
 import { getPayableBillOptions } from '../api'
-import { PAYABLE_BILL_QUERY_KEYS, UNKNOWN_PROVIDER_VALUE } from '../constants'
+import {
+  MYSELF_SUB_ACCOUNT_VALUE,
+  PAYABLE_BILL_QUERY_KEYS,
+  UNKNOWN_PROVIDER_VALUE,
+} from '../constants'
 
 /**
  * Sites and providers for the filters and the provider dialog. `sites` and
  * `providers` keep the plain records; the options mark deleted sites and
  * disabled providers, and the provider options start with the unknown one.
  * Pass `enabled: false` where the user may not read them, such as a channel
- * supplier.
+ * supplier. A provider passes `subAccounts: true` for its sub-accounts, deleted
+ * ones marked; `selfSubAccountOptions` adds "myself" for the usage details.
  */
-export function usePayableBillOptions(options: { enabled?: boolean } = {}) {
+export function usePayableBillOptions(
+  options: { enabled?: boolean; subAccounts?: boolean } = {}
+) {
   const { t } = useTranslation()
   const query = useQuery({
     queryKey: PAYABLE_BILL_QUERY_KEYS.options,
@@ -42,6 +51,11 @@ export function usePayableBillOptions(options: { enabled?: boolean } = {}) {
         providers: [],
       },
     enabled: options.enabled ?? true,
+  })
+  const subAccountQuery = useQuery({
+    queryKey: SUB_ACCOUNT_QUERY_KEYS.options,
+    queryFn: getSubAccountOptions,
+    enabled: options.subAccounts ?? false,
   })
   const sites = query.data?.sites ?? []
   const providers = query.data?.providers ?? []
@@ -58,5 +72,22 @@ export function usePayableBillOptions(options: { enabled?: boolean } = {}) {
         : provider.username,
     })),
   ]
-  return { sites, siteOptions, providers, providerOptions }
+  const subAccountOptions = (subAccountQuery.data ?? []).map((account) => ({
+    value: String(account.id),
+    label: account.deleted
+      ? t('{{name}} (deleted)', { name: account.username })
+      : account.username,
+  }))
+  const selfSubAccountOptions = [
+    { value: MYSELF_SUB_ACCOUNT_VALUE, label: t('Myself') },
+    ...subAccountOptions,
+  ]
+  return {
+    sites,
+    siteOptions,
+    providers,
+    providerOptions,
+    subAccountOptions,
+    selfSubAccountOptions,
+  }
 }

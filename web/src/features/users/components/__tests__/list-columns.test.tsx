@@ -34,6 +34,7 @@ import { Route as UsersRoute } from '@/routes/_authenticated/users/index'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { User } from '../../types'
+import { UsersDeleteDialog } from '../users-delete-dialog'
 import { UsersProvider } from '../users-provider'
 import { UsersTable } from '../users-table'
 
@@ -43,7 +44,8 @@ function makeUser(
   id: number,
   username: string,
   role: number,
-  payableDiscount: number | null
+  payableDiscount: number | null,
+  parentUsername?: string
 ): User {
   return {
     id,
@@ -66,6 +68,7 @@ function makeUser(
     last_login_at: 0,
     DeletedAt: null,
     payable_discount: payableDiscount,
+    parent_username: parentUsername,
   }
 }
 
@@ -78,6 +81,7 @@ const users = [
   makeUser(4, 'former-supplier', 1, 0.9),
   makeUser(5, 'admin-user', 10, null),
   makeUser(6, 'finance-user', 3, null),
+  makeUser(7, 'sub-account', 4, null, 'P'),
 ]
 
 beforeEach(() => {
@@ -92,8 +96,8 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-async function renderUsers() {
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+async function renderUsers(initialEntry = '/users/') {
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/group/') {
       return { data: { success: true, data: ['default'] } }
     }
@@ -114,13 +118,14 @@ async function renderUsers() {
       <TooltipProvider>
         <UsersProvider>
           <UsersTable />
+          <UsersDeleteDialog />
         </UsersProvider>
       </TooltipProvider>
     ),
   })
   const router = createRouter({
     routeTree: root.addChildren([auth.addChildren([usersRoute])]),
-    history: createMemoryHistory({ initialEntries: ['/users/'] }),
+    history: createMemoryHistory({ initialEntries: [initialEntry] }),
   })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -133,6 +138,7 @@ async function renderUsers() {
     </QueryClientProvider>
   )
   await screen.findByText('supplier-with-discount')
+  return { get }
 }
 
 function getUserRow(username: string) {
@@ -227,4 +233,59 @@ it('lists the hidden columns unchecked in the View menu and shows one again when
   expect(
     screen.getByRole('columnheader', { name: 'Invite Info' })
   ).toBeInTheDocument()
+})
+
+it('labels a provider sub-account with its role and the provider it belongs to', async () => {
+  await renderUsers()
+
+  const row = getUserRow('sub-account')
+  expect(within(row).getByText('Provider Sub-account')).toBeInTheDocument()
+  expect(within(row).getByText('Belongs to: P')).toBeInTheDocument()
+})
+
+it.each([
+  { role: '3', label: 'Platform Finance' },
+  { role: '4', label: 'Provider Sub-account' },
+  { role: '5', label: 'Channel Supplier' },
+])(
+  'restores a role $role filter from the page URL on load',
+  async ({ role, label }) => {
+    const { get } = await renderUsers(`/users/?role=%5B%22${role}%22%5D`)
+
+    expect(get).toHaveBeenCalledWith(
+      `/api/user/search?keyword=&group=&role=${role}&p=1&page_size=20`
+    )
+    expect(screen.getByRole('button', { name: /^Role/ })).toHaveTextContent(
+      label
+    )
+  }
+)
+
+async function openDeleteDialog(row: HTMLElement) {
+  const user = userEvent.setup()
+  await user.click(within(row).getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+}
+
+it('the delete confirmation notes that a provider sub-account keeps its bills and channel records', async () => {
+  await renderUsers()
+  await openDeleteDialog(getUserRow('sub-account'))
+
+  expect(
+    await screen.findByText(
+      "The sub-account's bills and channel records will be kept"
+    )
+  ).toBeInTheDocument()
+})
+
+it('the delete confirmation has no retention note for a common user', async () => {
+  await renderUsers()
+  await openDeleteDialog(getUserRow('former-supplier'))
+
+  expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+  expect(
+    screen.queryByText(
+      "The sub-account's bills and channel records will be kept"
+    )
+  ).not.toBeInTheDocument()
 })

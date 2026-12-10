@@ -25,16 +25,25 @@ import { useAuthStore } from '@/stores/auth-store'
 
 export const payableBillsSearchSchema = z.object({
   tab: z
-    .enum(['pulls', 'usages', 'providers', 'settlements'])
+    .enum([
+      'pulls',
+      'usages',
+      'providers',
+      'settlements',
+      'subAccountUsages',
+      'subAccountBills',
+    ])
     .optional()
     .catch('pulls'),
   page: z.number().optional().catch(1),
   pageSize: z.number().optional().catch(10),
-  // Shared by the usage details and provider bills tabs.
+  // Shared by the usage details, provider bills and sub-account tabs.
   start: z.number().optional().catch(undefined), // YYYYMMDD
   end: z.number().optional().catch(undefined),
   sites: z.array(z.string()).optional().catch([]),
   providers: z.array(z.string()).optional().catch([]), // '0' = unknown
+  // A provider's own sub-accounts; '0' = the provider's own rows.
+  subAccounts: z.array(z.string()).optional().catch([]),
   // The settlement methods tab filters on its own.
   settlementProviders: z.array(z.string()).optional().catch([]),
   methods: z.array(z.string()).optional().catch([]),
@@ -46,10 +55,11 @@ export const Route = createFileRoute('/_authenticated/payable-bills/')({
     const role = auth.user?.role ?? ROLE.GUEST
 
     // Channel suppliers see their own channel usage details and provider
-    // bills; platform finance sees only the provider bills. The page narrows
-    // its tabs for them.
+    // bills; provider sub-accounts see their own rows; platform finance sees
+    // only the provider bills. The page narrows its tabs for them.
     if (
       role < ROLE.SUPER_ADMIN &&
+      role !== ROLE.SUPPLIER_SUB_ACCOUNT &&
       role !== ROLE.CHANNEL_SUPPLIER &&
       role !== ROLE.PLATFORM_FINANCE
     ) {

@@ -11,7 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const userCacheSchemaVersion = 2
+const userCacheSchemaVersion = 3
 
 type UserBase struct {
 	Id             int    `json:"id"`
@@ -22,6 +22,7 @@ type UserBase struct {
 	Role           int    `json:"role"`
 	Username       string `json:"username"`
 	Setting        string `json:"setting"`
+	ParentUserId   int    `json:"parent_user_id"`
 	AuthVersion    int64  `json:"-"`
 	CacheSchema    int    `json:"-"`
 	CacheExpiresAt int64  `json:"-"`

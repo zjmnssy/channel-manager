@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/QuantumNous/new-api/common"
@@ -15,8 +16,68 @@ type PayableUsageFilter struct {
 	StartDate, EndDate int
 	SiteIDs            []int // 空 = 不筛选
 	ProviderIDs        []int // 空 = 不筛选；0 表示"未知提供商"
+	// SubAccountIDs 按生效子账号筛选：空 = 不筛选；0 表示不属于任何子账号的行；大于 0 为指定子账号。
+	SubAccountIDs []int
+	// SubAccountsOnly 只要生效子账号大于 0 的行。
+	SubAccountsOnly bool
+	// ExcludeUsageSettled 排除按使用明细结算的站点天（payableUsageSettled）。
+	ExcludeUsageSettled bool
 	// MergeMethods 只用于提供商账单：同一天同一提供商的两种结算方式合成一行，行上没有结算方式（渠道供应商查看本人账单时）。
 	MergeMethods bool
+}
+
+// payableEffectiveSubAccountExpr 返回一行明细的生效子账号：记录的子账号的主账号仍是该行提供商时才算，
+// 否则为 0。原生子查询天然包含软删除的用户，它们的账单仍归属该子账号。
+func payableEffectiveSubAccountExpr(table string) string {
+	return fmt.Sprintf("CASE WHEN EXISTS (SELECT 1 FROM users su WHERE su.id = %[1]s.sub_account_user_id"+
+		" AND su.parent_user_id = %[1]s.provider_id AND %[1]s.provider_id > 0) THEN %[1]s.sub_account_user_id ELSE 0 END", table)
+}
+
+// payableSubAccountScope 按生效子账号收窄明细查询。
+func payableSubAccountScope(query *gorm.DB, filter PayableUsageFilter) *gorm.DB {
+	effective := payableEffectiveSubAccountExpr("payable_channel_usages")
+	if filter.SubAccountsOnly {
+		query = query.Where(effective + " > 0")
+	}
+	if len(filter.SubAccountIDs) > 0 {
+		query = query.Where(effective+" IN ?", filter.SubAccountIDs)
+	}
+	return query
+}
+
+// payableRewriteEffectiveSubAccounts 把每行记录的子账号改写为生效值，判断与 payableEffectiveSubAccountExpr 相同；
+// 用户名为拉取时的快照，生效时保留，不生效时为 0 与空串。
+func payableRewriteEffectiveSubAccounts(usages []PayableChannelUsage) error {
+	ids := make([]int, 0, len(usages))
+	for _, usage := range usages {
+		if usage.SubAccountUserId > 0 {
+			ids = append(ids, usage.SubAccountUserId)
+		}
+	}
+	if len(ids) > 0 {
+		slices.Sort(ids)
+		ids = slices.Compact(ids)
+		var users []User
+		if err := DB.Unscoped().Select("id", "parent_user_id").Where("id IN ?", ids).Find(&users).Error; err != nil {
+			return err
+		}
+		parents := make(map[int]int, len(users))
+		for _, user := range users {
+			parents[user.Id] = user.ParentUserId
+		}
+		for i := range usages {
+			usage := &usages[i]
+			if usage.SubAccountUserId > 0 && usage.ProviderId > 0 && parents[usage.SubAccountUserId] == usage.ProviderId {
+				continue
+			}
+			usage.SubAccountUserId, usage.SubAccountUsername = 0, ""
+		}
+		return nil
+	}
+	for i := range usages {
+		usages[i].SubAccountUserId, usages[i].SubAccountUsername = 0, ""
+	}
+	return nil
 }
 
 // PayablePullTaskSummary 是任务加上进度和明细汇总，增量和累计和只统计完整拉取的行。
@@ -78,7 +139,7 @@ func payableCompleteUsages(filter PayableUsageFilter) *gorm.DB {
 	if len(filter.ProviderIDs) > 0 {
 		query = query.Where("provider_id IN ?", filter.ProviderIDs)
 	}
-	return query
+	return payableSubAccountScope(query, filter)
 }
 
 // ListPayablePullTasks 按 id 倒序分页返回任务及其汇总，同时返回任务总数。
@@ -189,6 +250,11 @@ func ListPayableUsages(filter PayableUsageFilter, offset, limit int) ([]PayableU
 	if len(filter.ProviderIDs) > 0 {
 		query = query.Where("provider_id IN ?", filter.ProviderIDs)
 	}
+	query = payableSubAccountScope(query, filter)
+	if filter.ExcludeUsageSettled {
+		query = query.Where("NOT EXISTS (?)", payableUsageSettled().Select("1").
+			Where("s.site_id = payable_channel_usages.site_id AND s.bill_date = payable_channel_usages.bill_date"))
+	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -199,6 +265,10 @@ func ListPayableUsages(filter PayableUsageFilter, offset, limit int) ([]PayableU
 	}
 	var usages []PayableChannelUsage
 	if err := query.Find(&usages).Error; err != nil {
+		return nil, 0, err
+	}
+	// 返回行上的子账号是生效值：记录的子账号的主账号已不是本行提供商时不生效。
+	if err := payableRewriteEffectiveSubAccounts(usages); err != nil {
 		return nil, 0, err
 	}
 	rows := make([]PayableUsageRow, len(usages))
@@ -424,6 +494,67 @@ func ListPayableProviderBills(filter PayableUsageFilter, offset, limit int) ([]P
 	return bills, total, nil
 }
 
+// PayableSubAccountBill 是某天某个生效子账号的账单汇总：按账单日期 × 生效子账号把渠道明细结算的完整拉取行
+// （delta_quota 非空）汇总，金额、折扣与应付金额的规则与提供商账单的渠道明细结算部分相同。
+type PayableSubAccountBill struct {
+	PayableProviderBill
+	SubAccountUserId   int    `json:"sub_account_user_id"`
+	SubAccountUsername string `json:"sub_account_username"` // 组内 id 最大一行的快照
+}
+
+// ListPayableSubAccountBills 按“账单日期 × 生效子账号”汇总筛选日期内完整拉取、不按使用明细结算（payableCompleteUsages）、
+// 增量非空、生效子账号大于 0 的明细，同时返回组数；limit <= 0 时返回全部组。子账号用户名取组内 id 最大一行的快照；
+// 组按账单日期倒序、子账号用户名升序、子账号 ID 升序排列，分页在汇总后做。
+func ListPayableSubAccountBills(filter PayableUsageFilter, offset, limit int) ([]PayableSubAccountBill, int64, error) {
+	var usages []PayableChannelUsage
+	err := payableCompleteUsages(filter).Where("delta_quota IS NOT NULL").
+		Where(payableEffectiveSubAccountExpr("payable_channel_usages") + " > 0").
+		Order("id asc").Find(&usages).Error
+	if err != nil {
+		return nil, 0, err
+	}
+
+	type billKey struct {
+		date, subAccountID int
+	}
+	type billGroup struct {
+		bill    PayableSubAccountBill
+		entries []payableBillEntry
+	}
+	groups := make(map[billKey]*billGroup, len(usages))
+	for _, usage := range usages {
+		key := billKey{date: usage.BillDate, subAccountID: usage.SubAccountUserId}
+		group, ok := groups[key]
+		if !ok {
+			group = &billGroup{bill: PayableSubAccountBill{
+				PayableProviderBill: PayableProviderBill{BillDate: usage.BillDate},
+				SubAccountUserId:    usage.SubAccountUserId,
+			}}
+			groups[key] = group
+		}
+		group.bill.PayableProviderBill.DeltaQuota += *usage.DeltaQuota
+		// 明细按 id 升序读到，最后一行的用户名就是组内 id 最大一行的快照。
+		group.bill.SubAccountUsername = usage.SubAccountUsername
+		group.entries = append(group.entries, payableBillEntry{name: usage.SubAccountUsername, quota: *usage.DeltaQuota,
+			quotaPerUnit: usage.QuotaPerUnit, discount: usage.PayableDiscount})
+	}
+	bills := make([]PayableSubAccountBill, 0, len(groups))
+	for _, group := range groups {
+		sumPayableBill(&group.bill.PayableProviderBill, group.entries)
+		bills = append(bills, group.bill)
+	}
+	slices.SortFunc(bills, func(a, b PayableSubAccountBill) int {
+		return cmp.Or(cmp.Compare(b.BillDate, a.BillDate), cmp.Compare(a.SubAccountUsername, b.SubAccountUsername),
+			cmp.Compare(a.SubAccountUserId, b.SubAccountUserId))
+	})
+	total := int64(len(bills))
+	if limit > 0 {
+		start := min(max(offset, 0), len(bills))
+		bills = bills[start:min(start+limit, len(bills))]
+	}
+	return bills, total, nil
+}
+
 // CountPayablePullGaps 返回筛选日期内、筛选站点里会让账单不完整的两类进度数：incomplete 是未成功的（含失败、被取代、进行中），
 // 它们的明细不计入账单；mismatched 是成功但写入的渠道数少于站点报的总数的（补扫后仍对不上、以已拉到的为准结束）。
 func CountPayablePullGaps(filter PayableUsageFilter) (incomplete, mismatched int64, err error) {
@@ -464,6 +595,11 @@ func GetPayableUsageRow(id int) (PayableUsageRow, error) {
 		}
 		return row, err
 	}
+	usages := []PayableChannelUsage{row.PayableChannelUsage}
+	if err := payableRewriteEffectiveSubAccounts(usages); err != nil {
+		return row, err
+	}
+	row.PayableChannelUsage = usages[0]
 	var pulls int64
 	err := DB.Model(&PayablePullSite{}).Where("id = ? AND status = ?", row.PullSiteId, PayablePullSuccess).Count(&pulls).Error
 	if err != nil {

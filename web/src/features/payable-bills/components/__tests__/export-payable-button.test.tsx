@@ -37,7 +37,9 @@ const filter: PayableBillFilter = {
 
 let downloads: string[] = []
 
-async function renderButton(kind: 'usages' | 'providers') {
+async function renderButton(
+  kind: 'usages' | 'providers' | 'subAccountUsages' | 'subAccountBills'
+) {
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {}, initAsync: false })
   const client = new QueryClient()
@@ -99,5 +101,37 @@ describe('ExportPayableButton', () => {
     )
     expect(billApi.exportPayableProviderBills).toHaveBeenCalledWith(filter)
     expect(billApi.exportPayableUsages).not.toHaveBeenCalled()
+  })
+})
+
+describe('ExportPayableButton for the sub-account tabs', () => {
+  it('downloads the sub-account details of the filter', async () => {
+    vi.mocked(billApi.exportPayableSubAccountUsages).mockResolvedValue(
+      new Blob(['x'])
+    )
+    const user = await renderButton('subAccountUsages')
+
+    await user.click(screen.getByRole('button', { name: 'Export Excel' }))
+
+    await waitFor(() =>
+      expect(downloads).toEqual(['Sub-account Details-20261101-20261123.xlsx'])
+    )
+    expect(billApi.exportPayableSubAccountUsages).toHaveBeenCalledWith(filter)
+    expect(billApi.exportPayableUsages).not.toHaveBeenCalled()
+  })
+
+  it('downloads the sub-account bills of the filter', async () => {
+    vi.mocked(billApi.exportPayableSubAccountBills).mockResolvedValue(
+      new Blob(['x'])
+    )
+    const user = await renderButton('subAccountBills')
+
+    await user.click(screen.getByRole('button', { name: 'Export Excel' }))
+
+    await waitFor(() =>
+      expect(downloads).toEqual(['Sub-account Bills-20261101-20261123.xlsx'])
+    )
+    expect(billApi.exportPayableSubAccountBills).toHaveBeenCalledWith(filter)
+    expect(billApi.exportPayableProviderBills).not.toHaveBeenCalled()
   })
 })

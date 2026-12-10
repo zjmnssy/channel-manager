@@ -53,14 +53,22 @@ type ChannelPushSiteChannel struct {
 	Models    string `json:"models"`
 }
 
+// ChannelPushTargetChannel is a local channel to push. SupplierUserID and
+// SupplierUsername name the task's supplier: for a channel of one of its
+// sub-accounts, the sub-account is named apart, and SubAccountFrozen tells
+// that the sub-account's channels are frozen. Status is the channel's status
+// on this platform either way.
 type ChannelPushTargetChannel struct {
-	ID               int    `json:"id"`
-	Name             string `json:"name"`
-	Type             int    `json:"type"`
-	SupplierUserID   int    `json:"supplier_user_id"`
-	SupplierUsername string `json:"supplier_username"`
-	Status           int    `json:"status"`
-	Models           string `json:"models"`
+	ID                 int    `json:"id"`
+	Name               string `json:"name"`
+	Type               int    `json:"type"`
+	SupplierUserID     int    `json:"supplier_user_id"`
+	SupplierUsername   string `json:"supplier_username"`
+	SubAccountUserID   int    `json:"sub_account_user_id,omitempty"`
+	SubAccountUsername string `json:"sub_account_username,omitempty"`
+	SubAccountFrozen   bool   `json:"sub_account_frozen,omitempty"`
+	Status             int    `json:"status"`
+	Models             string `json:"models"`
 }
 
 type ChannelPushCategory string
@@ -94,6 +102,9 @@ type ChannelPushAction struct {
 	Duplicate         bool                `json:"duplicate"`
 	Result            string              `json:"result"`
 	Error             *common.Message     `json:"error,omitempty"`
+	// The sub-account fields of the target, on the actions planned for it.
+	SubAccountUserID int  `json:"sub_account_user_id,omitempty"`
+	SubAccountFrozen bool `json:"sub_account_frozen,omitempty"`
 }
 
 type ChannelPushOwnership struct {
@@ -187,6 +198,8 @@ func PlanChannelPushActions(siteID int, siteChannels []ChannelPushSiteChannel, t
 		base := ChannelPushAction{
 			LocalChannelID:   local.ID,
 			LocalChannelName: local.Name,
+			SubAccountUserID: local.SubAccountUserID,
+			SubAccountFrozen: local.SubAccountFrozen,
 		}
 
 		if local.Type == constant.ChannelTypeCodex {
@@ -204,7 +217,9 @@ func PlanChannelPushActions(siteID int, siteChannels []ChannelPushSiteChannel, t
 			continue
 		}
 
-		localEnabled := local.Status == 1
+		// The channels of a frozen sub-account are pushed as disabled, while
+		// they keep their status on this platform.
+		localEnabled := local.Status == 1 && !local.SubAccountFrozen
 		localModels := channelPushModelSet(local.Models)
 		remotes := remotesByLocalID[local.ID]
 

@@ -114,7 +114,8 @@ func TestChannelGlobalOperationsAreAdminOnly(t *testing.T) {
 // administrator and a root user still get past every gate, including the
 // third-party site routes, whose writes must leave an audit record. A platform
 // finance user reaches only the daily receivable bill and provider bill reads
-// and the routes of its own password change.
+// and the routes of its own password change. Sub-account management is the
+// channel supplier's alone: every other role, root users included, is refused.
 func TestChannelSupplierRouteGates(t *testing.T) {
 	previousDB, previousLogDB, previousType := model.DB, model.LOG_DB, common.MainDatabaseType()
 	previousRedis, previousSecret, wasMaster := common.RedisEnabled, common.SessionSecret, common.IsMasterNode
@@ -132,18 +133,29 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		common.RedisEnabled, common.SessionSecret, common.IsMasterNode = previousRedis, previousSecret, wasMaster
 		assert.NoError(t, sqlDB.Close())
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.PrefillGroup{}, &model.ThirdPartySite{}, &model.ChannelPushTask{}, &model.ChannelPushTaskSupplier{}, &model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}, &model.ReceivableBill{}, &model.ReceivableBillHour{}, &model.PayablePullTask{}, &model.PayablePullSite{}, &model.PayableChannelUsage{}, &model.PayableProviderOverride{}, &model.PayableSettlementMethod{}, &model.PayableUsageSettlement{}, &model.WecomRobot{}, &model.ReceivableBillReminder{}, &model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.AuditLog{}, &model.PrefillGroup{}, &model.ThirdPartySite{}, &model.ChannelPushTask{}, &model.ChannelPushTaskSupplier{}, &model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}, &model.ReceivableBill{}, &model.ReceivableBillHour{}, &model.PayablePullTask{}, &model.PayablePullSite{}, &model.PayableChannelUsage{}, &model.PayableProviderOverride{}, &model.PayableSettlementMethod{}, &model.PayableUsageSettlement{}, &model.WecomRobot{}, &model.ReceivableBillReminder{}, &model.CasbinRule{}, &model.AuthzRole{},
+		&model.Channel{}, &model.ChannelPushSubAccountSync{}))
 	require.NoError(t, authz.Init(db))
 	require.NoError(t, i18n.Init())
 	sessions := map[int]string{}
+	supplierID := 0
 	for _, role := range []int{common.RoleCommonUser, common.RolePlatformFinanceUser, common.RoleChannelSupplierUser, common.RoleAdminUser, common.RoleRootUser} {
 		name := fmt.Sprintf("route-gate-%d", role)
 		user := &model.User{Username: name, Password: "password-placeholder", Role: role, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: name}
 		require.NoError(t, db.Create(user).Error)
+		if role == common.RoleChannelSupplierUser {
+			supplierID = user.Id
+		}
 		bundle, err := service.CreateLoginSession(user.Id, "password", "127.0.0.1", "channel-route-gate-test")
 		require.NoError(t, err)
 		sessions[role] = bundle.AccessToken
 	}
+	subAccountName := fmt.Sprintf("route-gate-sub-%d", common.RoleSupplierSubAccountUser)
+	subAccount := &model.User{Username: subAccountName, Password: "password-placeholder", Role: common.RoleSupplierSubAccountUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: subAccountName, ParentUserId: supplierID}
+	require.NoError(t, db.Create(subAccount).Error)
+	subAccountBundle, err := service.CreateLoginSession(subAccount.Id, "password", "127.0.0.1", "channel-route-gate-test")
+	require.NoError(t, err)
+	sessions[common.RoleSupplierSubAccountUser] = subAccountBundle.AccessToken
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	SetApiRouter(engine)
@@ -157,10 +169,13 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 
 	// A zero financeStatus means a platform finance user is refused with
 	// AUTH_INSUFFICIENT_PRIVILEGE.
+	// A zero subAccountStatus means a provider sub-account is answered like the
+	// supplier.
 	type gateCase struct {
-		method, path   string
-		supplierStatus int
-		financeStatus  int
+		method, path     string
+		supplierStatus   int
+		subAccountStatus int
+		financeStatus    int
 	}
 	tests := []gateCase{
 		{method: http.MethodGet, path: "/api/channel/models", supplierStatus: http.StatusOK},
@@ -198,10 +213,14 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		{method: http.MethodPost, path: "/api/receivable_bill/reminders/1/test", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/tasks", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/tasks/1/sites", supplierStatus: http.StatusForbidden},
-		{method: http.MethodGet, path: "/api/payable_bill/usages?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK},
-		{method: http.MethodGet, path: "/api/payable_bill/providers?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, financeStatus: http.StatusOK},
-		{method: http.MethodGet, path: "/api/payable_bill/usages/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK},
-		{method: http.MethodGet, path: "/api/payable_bill/providers/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, financeStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/payable_bill/usages?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/payable_bill/providers?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusOK, financeStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/payable_bill/usages/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/payable_bill/providers/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusOK, financeStatus: http.StatusOK},
+		{method: http.MethodGet, path: "/api/payable_bill/sub_account_usages?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/payable_bill/sub_account_usages/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/payable_bill/sub_account_bills?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/payable_bill/sub_account_bills/export?start_date=20261101&end_date=20261123", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/options", supplierStatus: http.StatusForbidden, financeStatus: http.StatusOK},
 		{method: http.MethodPut, path: "/api/payable_bill/usages/1/provider", supplierStatus: http.StatusForbidden},
 		{method: http.MethodGet, path: "/api/payable_bill/settlement_methods", supplierStatus: http.StatusForbidden},
@@ -218,6 +237,11 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		{method: http.MethodPut, path: "/api/wecom_robot/1", supplierStatus: http.StatusForbidden},
 		{method: http.MethodDelete, path: "/api/wecom_robot/1", supplierStatus: http.StatusForbidden},
 		{method: http.MethodPost, path: "/api/wecom_robot/1/test", supplierStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/sub_account/", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
+		{method: http.MethodGet, path: "/api/sub_account/options", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/sub_account/", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
+		{method: http.MethodPut, path: "/api/sub_account/1/password", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/sub_account/1/manage", supplierStatus: http.StatusOK, subAccountStatus: http.StatusForbidden},
 	}
 	for _, route := range channelPermissionRoutes {
 		if route.adminOnly {
@@ -292,6 +316,21 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		"DELETE /api/wecom_robot/1":                                                    true,
 		"POST /api/wecom_robot/1/test":                                                 true,
 	}
+	// Sub-account management and the provider's sub-account bill reads are for
+	// channel suppliers only: administrators and root users are refused too. The
+	// supplier's writes send no body, so the handlers refuse them and change no
+	// data.
+	supplierOnlyRoutes := map[string]bool{
+		"GET /api/sub_account/":           true,
+		"GET /api/sub_account/options":    true,
+		"POST /api/sub_account/":          true,
+		"PUT /api/sub_account/1/password": true,
+		"POST /api/sub_account/1/manage":  true,
+		"GET /api/payable_bill/sub_account_usages?start_date=20261101&end_date=20261123":        true,
+		"GET /api/payable_bill/sub_account_usages/export?start_date=20261101&end_date=20261123": true,
+		"GET /api/payable_bill/sub_account_bills?start_date=20261101&end_date=20261123":         true,
+		"GET /api/payable_bill/sub_account_bills/export?start_date=20261101&end_date=20261123":  true,
+	}
 	for _, test := range tests {
 		key := test.method + " " + test.path
 		t.Run(key, func(t *testing.T) {
@@ -301,6 +340,12 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 			response = request(test.method, test.path, sessions[common.RoleChannelSupplierUser])
 			assert.Equal(t, test.supplierStatus, response.Code, response.Body.String())
 			if test.supplierStatus == http.StatusForbidden {
+				assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
+			}
+			subAccountStatus := cmp.Or(test.subAccountStatus, test.supplierStatus)
+			response = request(test.method, test.path, sessions[common.RoleSupplierSubAccountUser])
+			assert.Equal(t, subAccountStatus, response.Code, response.Body.String())
+			if subAccountStatus == http.StatusForbidden {
 				assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
 			}
 			financeStatus := cmp.Or(test.financeStatus, http.StatusForbidden)
@@ -317,6 +362,14 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 				assert.NotContains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, response.Code, response.Body.String())
 				return
 			}
+			if supplierOnlyRoutes[key] {
+				for _, role := range []int{common.RoleAdminUser, common.RoleRootUser} {
+					response = request(test.method, test.path, sessions[role])
+					assert.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+					assert.Contains(t, response.Body.String(), `"code":"AUTH_INSUFFICIENT_PRIVILEGE"`)
+				}
+				return
+			}
 			if !adminRoutes[key] {
 				return
 			}
@@ -328,9 +381,11 @@ func TestChannelSupplierRouteGates(t *testing.T) {
 		})
 		delete(adminRoutes, key)
 		delete(rootRoutes, key)
+		delete(supplierOnlyRoutes, key)
 	}
 	assert.Empty(t, adminRoutes, "every administrator route must be in the table")
 	assert.Empty(t, rootRoutes, "every root route must be in the table")
+	assert.Empty(t, supplierOnlyRoutes, "every channel supplier route must be in the table")
 	// User-level routes: a platform finance user is always refused, while a
 	// common user still gets past the gate.
 	for _, path := range []string{"/api/user/self", "/api/token/", "/api/log/self"} {

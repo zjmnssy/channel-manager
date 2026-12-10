@@ -238,6 +238,9 @@ type fakeNewAPISite struct {
 	requests []fakeRecordedRequest
 	faults   map[string][]fakeResponse
 	omitID   bool
+	// afterList runs once a page of the channel list has been answered, before
+	// the client has the whole reply.
+	afterList func()
 }
 
 func newFakeNewAPISite(t *testing.T) *fakeNewAPISite {
@@ -329,6 +332,11 @@ func (s *fakeNewAPISite) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
+	if key == "GET /api/channel/" && s.afterList != nil {
+		// Deferred before the unlock, so it runs after it, yet before the
+		// handler returns and the reply is complete.
+		defer s.afterList()
+	}
 	defer s.mu.Unlock()
 	s.routeLocked(w, r, raw)
 }
@@ -774,10 +782,10 @@ func setupChannelPushTest(t *testing.T) *gorm.DB {
 	t.Helper()
 	db := setupThirdPartySiteTest(t)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Channel{}, &model.ChannelPushTask{}, &model.ChannelPushTaskSupplier{},
-		&model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}))
+		&model.ChannelPushRun{}, &model.ChannelPushRunSupplier{}, &model.ChannelPushSubAccountSync{}))
 	clearTables := func() {
-		for _, table := range []any{&model.ChannelPushRunSupplier{}, &model.ChannelPushRun{}, &model.ChannelPushTaskSupplier{},
-			&model.ChannelPushTask{}, &model.Channel{}, &model.User{}} {
+		for _, table := range []any{&model.ChannelPushSubAccountSync{}, &model.ChannelPushRunSupplier{}, &model.ChannelPushRun{},
+			&model.ChannelPushTaskSupplier{}, &model.ChannelPushTask{}, &model.Channel{}, &model.User{}} {
 			// A fresh session per table: GORM reuses the Statement of a stored session, so every Delete would hit the first table.
 			require.NoError(t, db.Session(&gorm.Session{AllowGlobalUpdate: true}).Unscoped().Delete(table).Error)
 		}
@@ -1099,6 +1107,32 @@ func channelPushRunOnce(t *testing.T, db *gorm.DB, task model.ChannelPushTask, s
 	return stored
 }
 
+// channelPushRunSyncOnce points the site at the fake, claims its synchronization
+// for the sub-account as stored now, executes it, and returns the run as stored.
+func channelPushRunSyncOnce(t *testing.T, db *gorm.DB, subAccountID int, site *model.ThirdPartySite, fake *fakeNewAPISite, options service.ChannelPushClientOptions) model.ChannelPushRun {
+	t.Helper()
+	require.NoError(t, db.Unscoped().Model(&model.ThirdPartySite{}).Where("id = ?", site.Id).Update("base_url", fake.server.URL).Error)
+	var sync model.ChannelPushSubAccountSync
+	require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", subAccountID, site.Id).First(&sync).Error)
+	run, ok, err := model.ClaimChannelPushSubAccountSync(sync, common.GetTimestamp())
+	require.NoError(t, err)
+	require.True(t, ok)
+	service.ExecuteChannelPushSubAccountSync(context.Background(), run, options)
+	var stored model.ChannelPushRun
+	require.NoError(t, db.First(&stored, run.Id).Error)
+	return stored
+}
+
+// assertChannelPushSyncNotNeeded checks a synchronization that stayed away from
+// its site because nothing had to be synced.
+func assertChannelPushSyncNotNeeded(t *testing.T, fake *fakeNewAPISite, run model.ChannelPushRun) {
+	t.Helper()
+	assert.Equal(t, model.ChannelPushRunSuccess, run.Status)
+	assert.Equal(t, "No synchronization needed", channelPushRunError(t, run).Key)
+	assert.Empty(t, fake.recorded(http.MethodGet, "/api/channel/"))
+	assert.Empty(t, fake.writeRequests())
+}
+
 // channelPushNewTask creates a periodic task through the API and returns it as stored.
 func channelPushNewTask(t *testing.T, db *gorm.DB, siteId int, supplierIds ...int) model.ChannelPushTask {
 	t.Helper()
@@ -1332,6 +1366,66 @@ func TestChannelPushRunPartialFailure(t *testing.T) {
 	assert.Equal(t, "success", actions[1].Result)
 }
 
+// The site snapshot is the site before the actions, so it records when the
+// list was read, however long the actions take afterwards: here the retry of a
+// failed disable waits until the clock has moved on to the next second.
+func TestChannelPushRunSnapshotKeepsListTime(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "fetched-site")
+	provider := channelPushSeedSupplier(t, db, "fetched-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "fetched-x", common.UserStatusEnabled)
+	own := channelPushSeedChannel(t, db, provider, "fetched-own", 2, "m1", constant.ChannelTypeOpenAI)
+	ofSub := channelPushSeedChannel(t, db, sub, "fetched-sub", 1, "m1", constant.ChannelTypeOpenAI)
+	task := channelPushNewTask(t, db, site.Id, provider.Id)
+	const ownRemote, subRemote = 601, 602
+	fake := newFakeNewAPISite(t)
+	fake.addChannel(fakeRemoteChannel{ID: ownRemote, Name: service.BuildChannelPushRemoteName(own.Name, site.Id, own.Id), Status: 1, Models: "m1"})
+	fake.addChannel(fakeRemoteChannel{ID: subRemote, Name: service.BuildChannelPushRemoteName(ofSub.Name, site.Id, ofSub.Id), Status: 1, Models: "m1"})
+	require.NoError(t, db.Unscoped().Model(&model.ThirdPartySite{}).Where("id = ?", site.Id).Update("base_url", fake.server.URL).Error)
+	var waitedIn int64
+	options := channelPushTestOptions(&fakeSleepRecorder{})
+	options.Sleep = func(context.Context, time.Duration) error {
+		waitedIn = time.Now().Unix()
+		for time.Now().Unix() == waitedIn {
+			time.Sleep(time.Until(time.Unix(waitedIn+1, 0)) + time.Millisecond)
+		}
+		return nil
+	}
+	assertFetchedBeforeWait := func(run model.ChannelPushRun) {
+		t.Helper()
+		assert.Equal(t, model.ChannelPushRunSuccess, run.Status)
+		assert.Equal(t, 1, run.DisableCount)
+		require.NotZero(t, waitedIn, "the disable was retried")
+		var snapshot struct {
+			FetchedAt int64 `json:"fetched_at"`
+		}
+		require.NoError(t, common.UnmarshalJsonStr(string(run.SiteSnapshot), &snapshot))
+		assert.Positive(t, snapshot.FetchedAt)
+		assert.LessOrEqual(t, snapshot.FetchedAt, waitedIn)
+		assert.Greater(t, run.FinishedAt, waitedIn)
+	}
+
+	// A normal push disables the provider's channel.
+	fake.fail(http.MethodPost, "/api/channel/"+strconv.Itoa(ownRemote)+"/status", fakeResponse{status: http.StatusInternalServerError})
+	var current model.ChannelPushTask
+	require.NoError(t, db.First(&current, task.Id).Error)
+	run, ok, err := model.ClaimChannelPushRun(current, common.GetTimestamp())
+	require.NoError(t, err)
+	require.True(t, ok)
+	service.ExecuteChannelPushRun(context.Background(), run, options)
+	var pushed model.ChannelPushRun
+	require.NoError(t, db.First(&pushed, run.Id).Error)
+	assertFetchedBeforeWait(pushed)
+
+	// A freeze disables the sub-account's channel.
+	waitedIn = 0
+	changed, err := model.SetSubAccountChannelsFrozen(provider.Id, sub.Id, true, common.GetTimestamp())
+	require.NoError(t, err)
+	require.True(t, changed)
+	fake.fail(http.MethodPost, "/api/channel/"+strconv.Itoa(subRemote)+"/status", fakeResponse{status: http.StatusInternalServerError})
+	assertFetchedBeforeWait(channelPushRunSyncOnce(t, db, sub.Id, site, fake, options))
+}
+
 func TestChannelPushRunCreateRetryDuplicates(t *testing.T) {
 	db := setupChannelPushTest(t)
 	site := channelPushSeedSite(t, db, "alpha")
@@ -1438,6 +1532,645 @@ func TestChannelPushRunSkipsOtherTaskChannels(t *testing.T) {
 	second := channelPushRunOnce(t, db, task1, fake)
 	assertSkipped(second)
 	assert.Equal(t, 1, second.UnchangedCount)
+}
+
+func channelPushSeedSubAccount(t *testing.T, db *gorm.DB, parent *model.User, username string, status int) *model.User {
+	t.Helper()
+	user := &model.User{Username: username, Role: common.RoleSupplierSubAccountUser, Status: status, AffCode: username, ParentUserId: parent.Id}
+	require.NoError(t, db.Create(user).Error)
+	return user
+}
+
+// assertChannelPushSentNoDelete checks the red line of channel pushing: a
+// site is never sent a DELETE.
+func assertChannelPushSentNoDelete(t *testing.T, fake *fakeNewAPISite) {
+	t.Helper()
+	for _, request := range fake.writeRequests() {
+		assert.NotEqual(t, http.MethodDelete, request.Method, request.Path)
+	}
+}
+
+func TestChannelPushIncludesSubAccountChannels(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "alpha")
+	provider := channelPushSeedSupplier(t, db, "sup-p")
+	enabledSub := channelPushSeedSubAccount(t, db, provider, "sub-x", common.UserStatusEnabled)
+	disabledSub := channelPushSeedSubAccount(t, db, provider, "sub-y", common.UserStatusDisabled)
+	deletedSub := channelPushSeedSubAccount(t, db, provider, "sub-z", common.UserStatusEnabled)
+	own := channelPushSeedChannel(t, db, provider, "own", 1, "m1", constant.ChannelTypeOpenAI)
+	ofEnabled := channelPushSeedChannel(t, db, enabledSub, "of-x", 1, "m1", constant.ChannelTypeOpenAI)
+	ofDisabled := channelPushSeedChannel(t, db, disabledSub, "of-y", 1, "m1", constant.ChannelTypeOpenAI)
+	ofDeleted := channelPushSeedChannel(t, db, deletedSub, "of-z", 1, "m1", constant.ChannelTypeOpenAI)
+	require.NoError(t, db.Delete(deletedSub).Error)
+	task := channelPushNewTask(t, db, site.Id, provider.Id)
+	fake := newFakeNewAPISite(t)
+
+	run := channelPushRunOnce(t, db, task, fake)
+	assert.Equal(t, model.ChannelPushRunSuccess, run.Status)
+	assert.Equal(t, 3, run.CreateCount)
+	assert.Len(t, fake.recorded(http.MethodPost, "/api/channel/"), 3)
+	for _, local := range []*model.Channel{own, ofEnabled, ofDisabled} {
+		assert.Len(t, fake.channelsNamed(service.BuildChannelPushRemoteName(local.Name, site.Id, local.Id)), 1, local.Name)
+	}
+	assert.Empty(t, fake.channelsNamed(service.BuildChannelPushRemoteName(ofDeleted.Name, site.Id, ofDeleted.Id)))
+	assertChannelPushSentNoDelete(t, fake)
+
+	var targets []service.ChannelPushTargetChannel
+	require.NoError(t, common.UnmarshalJsonStr(string(run.TargetSnapshot), &targets))
+	assert.Equal(t, []service.ChannelPushTargetChannel{
+		{ID: own.Id, Name: "own", Type: constant.ChannelTypeOpenAI, SupplierUserID: provider.Id, SupplierUsername: "sup-p",
+			Status: 1, Models: "m1"},
+		{ID: ofEnabled.Id, Name: "of-x", Type: constant.ChannelTypeOpenAI, SupplierUserID: provider.Id, SupplierUsername: "sup-p",
+			SubAccountUserID: enabledSub.Id, SubAccountUsername: "sub-x", Status: 1, Models: "m1"},
+		{ID: ofDisabled.Id, Name: "of-y", Type: constant.ChannelTypeOpenAI, SupplierUserID: provider.Id, SupplierUsername: "sup-p",
+			SubAccountUserID: disabledSub.Id, SubAccountUsername: "sub-y", Status: 1, Models: "m1"},
+	}, targets)
+
+	subAccountOf := map[int]int{own.Id: 0, ofEnabled.Id: enabledSub.Id, ofDisabled.Id: disabledSub.Id}
+	actions := channelPushRunActions(t, run)
+	require.Len(t, actions, 3)
+	for _, action := range actions {
+		assert.Equal(t, service.ChannelPushCreate, action.Category)
+		assert.Equal(t, "success", action.Result)
+		assert.Equal(t, subAccountOf[action.LocalChannelID], action.SubAccountUserID, action.LocalChannelName)
+		assert.False(t, action.SubAccountFrozen)
+	}
+}
+
+func TestChannelPushFrozenSubAccount(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "alpha")
+	provider := channelPushSeedSupplier(t, db, "sup-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "sub-x", common.UserStatusEnabled)
+	own := channelPushSeedChannel(t, db, provider, "own", 1, "m1", constant.ChannelTypeOpenAI)
+	enabledCopy := channelPushSeedChannel(t, db, sub, "enabled-copy", 1, "m1", constant.ChannelTypeOpenAI)
+	manualCopy := channelPushSeedChannel(t, db, sub, "manual-copy", 1, "m1", constant.ChannelTypeOpenAI)
+	autoCopy := channelPushSeedChannel(t, db, sub, "auto-copy", 1, "m1", constant.ChannelTypeOpenAI)
+	noCopy := channelPushSeedChannel(t, db, sub, "no-copy", 1, "m1", constant.ChannelTypeOpenAI)
+	modelsCopy := channelPushSeedChannel(t, db, sub, "models-copy", 1, "m1,m2", constant.ChannelTypeOpenAI)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", sub.Id).Update("channels_frozen_at", common.GetTimestamp()).Error)
+	task := channelPushNewTask(t, db, site.Id, provider.Id)
+	fake := newFakeNewAPISite(t)
+	fake.addChannel(fakeRemoteChannel{ID: 101, Name: service.BuildChannelPushRemoteName("own", site.Id, own.Id), Status: 1, Models: "m1"})
+	fake.addChannel(fakeRemoteChannel{ID: 102, Name: service.BuildChannelPushRemoteName("enabled-copy", site.Id, enabledCopy.Id), Status: 1, Models: "m1"})
+	fake.addChannel(fakeRemoteChannel{ID: 103, Name: service.BuildChannelPushRemoteName("manual-copy", site.Id, manualCopy.Id), Status: 2, Models: "m1"})
+	fake.addChannel(fakeRemoteChannel{ID: 104, Name: service.BuildChannelPushRemoteName("auto-copy", site.Id, autoCopy.Id), Status: 3, Models: "m1"})
+	fake.addChannel(fakeRemoteChannel{ID: 105, Name: service.BuildChannelPushRemoteName("models-copy", site.Id, modelsCopy.Id), Status: 2, Models: "m1"})
+
+	run := channelPushRunOnce(t, db, task, fake)
+	assert.Equal(t, model.ChannelPushRunSuccess, run.Status)
+	type outcome struct {
+		Category         service.ChannelPushCategory
+		RemoteChannelID  int
+		Result           string
+		SubAccountUserID int
+		SubAccountFrozen bool
+	}
+	outcomes := map[int][]outcome{}
+	for _, action := range channelPushRunActions(t, run) {
+		outcomes[action.LocalChannelID] = append(outcomes[action.LocalChannelID],
+			outcome{action.Category, action.RemoteChannelID, action.Result, action.SubAccountUserID, action.SubAccountFrozen})
+	}
+	assert.Equal(t, map[int][]outcome{
+		own.Id:         {{service.ChannelPushUnchanged, 101, "skipped", 0, false}},
+		enabledCopy.Id: {{service.ChannelPushDisable, 102, "success", sub.Id, true}},
+		manualCopy.Id:  {{service.ChannelPushUnchanged, 103, "skipped", sub.Id, true}},
+		autoCopy.Id:    {{service.ChannelPushUnchanged, 104, "skipped", sub.Id, true}},
+		noCopy.Id:      {{service.ChannelPushUnchanged, 0, "skipped", sub.Id, true}},
+		modelsCopy.Id:  {{service.ChannelPushUpdateModels, 105, "success", sub.Id, true}},
+	}, outcomes)
+
+	assert.Len(t, fake.writeRequests(), 2)
+	disable := fake.recorded(http.MethodPost, "/api/channel/102/status")
+	require.Len(t, disable, 1)
+	assert.JSONEq(t, `{"status":2}`, disable[0].Body)
+	update := fake.recorded(http.MethodPut, "/api/channel/")
+	require.Len(t, update, 1)
+	assert.JSONEq(t, `{"id":105,"models":"m1,m2"}`, update[0].Body)
+	assert.Empty(t, fake.recorded(http.MethodPost, "/api/channel/"))
+	assertChannelPushSentNoDelete(t, fake)
+
+	var statuses []int
+	require.NoError(t, db.Model(&model.Channel{}).Where("creator_user_id = ?", sub.Id).Pluck("status", &statuses).Error)
+	assert.Equal(t, []int{1, 1, 1, 1, 1}, statuses)
+	var targets []service.ChannelPushTargetChannel
+	require.NoError(t, common.UnmarshalJsonStr(string(run.TargetSnapshot), &targets))
+	require.Len(t, targets, 6)
+	for _, target := range targets {
+		assert.Equal(t, 1, target.Status, target.Name)
+		assert.Equal(t, target.ID != own.Id, target.SubAccountFrozen, target.Name)
+	}
+}
+
+func TestChannelPushRechecksFrozenBeforeEnableOrCreate(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "alpha")
+	provider := channelPushSeedSupplier(t, db, "sup-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "sub-x", common.UserStatusEnabled)
+	a := channelPushSeedChannel(t, db, sub, "A", 1, "m1", constant.ChannelTypeOpenAI)
+	b := channelPushSeedChannel(t, db, sub, "B", 1, "m1", constant.ChannelTypeOpenAI)
+	task := channelPushNewTask(t, db, site.Id, provider.Id)
+	fake := newFakeNewAPISite(t)
+	fake.addChannel(fakeRemoteChannel{ID: 201, Name: service.BuildChannelPushRemoteName("A", site.Id, a.Id), Status: 2, Models: "m1"})
+	// The provider freezes the sub-account once the run has read its targets,
+	// before it executes the actions planned from them.
+	fake.afterList = func() {
+		assert.NoError(t, db.Model(&model.User{}).Where("id = ?", sub.Id).Update("channels_frozen_at", common.GetTimestamp()).Error)
+	}
+
+	run := channelPushRunOnce(t, db, task, fake)
+	assert.Equal(t, model.ChannelPushRunSuccess, run.Status)
+	actions := channelPushRunActions(t, run)
+	require.Len(t, actions, 2)
+	for i, want := range []struct {
+		category service.ChannelPushCategory
+		local    int
+		remote   int
+	}{{service.ChannelPushEnable, a.Id, 201}, {service.ChannelPushCreate, b.Id, 0}} {
+		action := actions[i]
+		assert.Equal(t, want.category, action.Category)
+		assert.Equal(t, want.local, action.LocalChannelID)
+		assert.Equal(t, want.remote, action.RemoteChannelID)
+		assert.Equal(t, sub.Id, action.SubAccountUserID)
+		assert.Equal(t, "skipped", action.Result)
+		if assert.NotNil(t, action.Error) {
+			assert.Equal(t, "The sub-account's channels are frozen", action.Error.Key)
+		}
+	}
+	// Neither A's status change nor B's creation reached the site.
+	assert.Empty(t, fake.writeRequests())
+	assertChannelPushSentNoDelete(t, fake)
+}
+
+func TestChannelPushOtherTaskSubAccountChannels(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "alpha")
+	provider := channelPushSeedSupplier(t, db, "sup-p")
+	other := channelPushSeedSupplier(t, db, "sup-q")
+	otherSub := channelPushSeedSubAccount(t, db, other, "sub-w", common.UserStatusEnabled)
+	channelPushSeedChannel(t, db, provider, "own", 1, "m1", constant.ChannelTypeOpenAI)
+	ofOtherSub := channelPushSeedChannel(t, db, otherSub, "of-w", 1, "m1", constant.ChannelTypeOpenAI)
+	task := channelPushNewTask(t, db, site.Id, provider.Id)
+	channelPushNewTask(t, db, site.Id, other.Id)
+	fake := newFakeNewAPISite(t)
+	fake.addChannel(fakeRemoteChannel{ID: 60, Name: service.BuildChannelPushRemoteName("of-w", site.Id, ofOtherSub.Id), Status: 1, Models: "m1"})
+
+	run := channelPushRunOnce(t, db, task, fake)
+	assert.Equal(t, model.ChannelPushRunSuccess, run.Status)
+	assert.Equal(t, 0, run.OrphanCount)
+	assert.Equal(t, 1, run.CreateCount)
+	for _, action := range channelPushRunActions(t, run) {
+		assert.NotEqual(t, ofOtherSub.Id, action.LocalChannelID)
+		assert.NotEqual(t, 60, action.RemoteChannelID)
+	}
+	for _, request := range fake.writeRequests() {
+		assert.NotContains(t, request.Path, "/60/")
+		assert.NotContains(t, request.Body, `"id":60,`)
+	}
+	assertChannelPushSentNoDelete(t, fake)
+}
+
+func TestListDueChannelPushSubAccountSyncs(t *testing.T) {
+	db := setupChannelPushTest(t)
+	provider := channelPushSeedSupplier(t, db, "due-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "due-x", common.UserStatusEnabled)
+	activeLate := channelPushSeedSite(t, db, "due-late")
+	activeSoon := channelPushSeedSite(t, db, "due-soon")
+	activeFuture := channelPushSeedSite(t, db, "due-future")
+	activeNone := channelPushSeedSite(t, db, "due-none")
+	disabled := channelPushSeedSite(t, db, "due-disabled")
+	commonSite := channelPushSeedSite(t, db, "due-common")
+	deleted := channelPushSeedSite(t, db, "due-deleted")
+	require.NoError(t, db.Model(disabled).Update("disabled_at", 9000).Error)
+	require.NoError(t, db.Model(commonSite).Update("remote_user_role", model.ThirdPartySiteRoleCommon).Error)
+	require.NoError(t, db.Delete(deleted).Error)
+	insert := func(site *model.ThirdPartySite, next int64) {
+		t.Helper()
+		require.NoError(t, db.Create(&model.ChannelPushSubAccountSync{SubAccountUserId: sub.Id, SiteId: site.Id, NextAttemptAt: next}).Error)
+	}
+	insert(activeLate, 700)
+	insert(activeSoon, 300)
+	insert(activeFuture, 5000)
+	insert(activeNone, 0)
+	insert(disabled, 100)
+	insert(commonSite, 50)
+	insert(deleted, 200)
+
+	due, err := model.ListDueChannelPushSubAccountSyncs(1000, 10)
+	require.NoError(t, err)
+	require.Len(t, due, 2)
+	assert.Equal(t, activeSoon.Id, due[0].SiteId)
+	assert.Equal(t, activeLate.Id, due[1].SiteId)
+
+	// The record of the deleted site is gone; the disabled and common-user
+	// sites keep theirs for when they are usable again; a record due in the
+	// future or not due at all stays.
+	var deletedCount int64
+	require.NoError(t, db.Model(&model.ChannelPushSubAccountSync{}).Where("site_id = ?", deleted.Id).Count(&deletedCount).Error)
+	assert.Zero(t, deletedCount)
+	var remaining int64
+	require.NoError(t, db.Model(&model.ChannelPushSubAccountSync{}).Count(&remaining).Error)
+	assert.EqualValues(t, 6, remaining)
+
+	limited, err := model.ListDueChannelPushSubAccountSyncs(1000, 1)
+	require.NoError(t, err)
+	require.Len(t, limited, 1)
+	assert.Equal(t, activeSoon.Id, limited[0].SiteId)
+}
+
+func TestClaimChannelPushSubAccountSyncOnce(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "claim-sync-site")
+	provider := channelPushSeedSupplier(t, db, "claim-sync-p")
+	frozen := channelPushSeedSubAccount(t, db, provider, "claim-sync-frozen", common.UserStatusEnabled)
+	plain := channelPushSeedSubAccount(t, db, provider, "claim-sync-plain", common.UserStatusEnabled)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", frozen.Id).Update("channels_frozen_at", 900).Error)
+	require.NoError(t, model.RegisterChannelPushSubAccountSyncs(db, frozen.Id, 500))
+	require.NoError(t, model.RegisterChannelPushSubAccountSyncs(db, plain.Id, 500))
+
+	claim := func(subAccountID int, username string, runType string) {
+		t.Helper()
+		var sync model.ChannelPushSubAccountSync
+		require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", subAccountID, site.Id).First(&sync).Error)
+		run, ok, err := model.ClaimChannelPushSubAccountSync(sync, 500)
+		require.NoError(t, err)
+		require.True(t, ok)
+		assert.Zero(t, run.TaskId)
+		assert.Equal(t, runType, run.RunType)
+		assert.Equal(t, subAccountID, run.SubAccountUserId)
+		assert.Equal(t, username, run.SubAccountUsername)
+		assert.Equal(t, site.Id, run.SiteId)
+		assert.Equal(t, "claim-sync-site", run.SiteName)
+		assert.Equal(t, model.ChannelPushRunRunning, run.Status)
+		var refs []model.ChannelPushSupplierRef
+		require.NoError(t, common.UnmarshalJsonStr(run.Suppliers, &refs))
+		assert.Equal(t, []model.ChannelPushSupplierRef{{Id: provider.Id, Username: "claim-sync-p"}}, refs)
+		var supplierCount int64
+		require.NoError(t, db.Model(&model.ChannelPushRunSupplier{}).
+			Where("run_id = ? AND supplier_user_id = ?", run.Id, provider.Id).Count(&supplierCount).Error)
+		assert.EqualValues(t, 1, supplierCount)
+
+		// Claiming again from the same scanned value claims nothing.
+		_, ok, err = model.ClaimChannelPushSubAccountSync(sync, 500)
+		require.NoError(t, err)
+		assert.False(t, ok)
+
+		var stored model.ChannelPushSubAccountSync
+		require.NoError(t, db.First(&stored, sync.Id).Error)
+		assert.Zero(t, stored.NextAttemptAt)
+		assert.Equal(t, run.Id, stored.LastRunId)
+	}
+	claim(frozen.Id, "claim-sync-frozen", model.ChannelPushRunTypeSubAccountFreeze)
+	claim(plain.Id, "claim-sync-plain", model.ChannelPushRunTypeSubAccountUnfreeze)
+}
+
+func TestChannelPushSubAccountFreezeCoversAllSites(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site1 := channelPushSeedSite(t, db, "freeze-all-1")
+	site2 := channelPushSeedSite(t, db, "freeze-all-2")
+	provider := channelPushSeedSupplier(t, db, "freeze-all-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "freeze-all-x", common.UserStatusEnabled)
+	own := channelPushSeedChannel(t, db, provider, "freeze-own", 1, "m1", constant.ChannelTypeOpenAI)
+	enabled := channelPushSeedChannel(t, db, sub, "freeze-enabled", 1, "m1", constant.ChannelTypeOpenAI)
+	auto := channelPushSeedChannel(t, db, sub, "freeze-auto", 1, "m1", constant.ChannelTypeOpenAI)
+	manual := channelPushSeedChannel(t, db, sub, "freeze-manual", 1, "m1", constant.ChannelTypeOpenAI)
+	channelPushNewTask(t, db, site1.Id, provider.Id)
+
+	type siteState struct {
+		site    *model.ThirdPartySite
+		fake    *fakeNewAPISite
+		enabled int
+		auto    int
+		manual  int
+		own     int
+	}
+	states := []siteState{}
+	for i, site := range []*model.ThirdPartySite{site1, site2} {
+		fake := newFakeNewAPISite(t)
+		state := siteState{site: site, fake: fake, enabled: 1001 + 10*i, auto: 1002 + 10*i, manual: 1003 + 10*i, own: 1004 + 10*i}
+		fake.addChannel(fakeRemoteChannel{ID: state.enabled, Name: service.BuildChannelPushRemoteName(enabled.Name, site.Id, enabled.Id), Status: 1, Models: "m1"})
+		fake.addChannel(fakeRemoteChannel{ID: state.auto, Name: service.BuildChannelPushRemoteName(auto.Name, site.Id, auto.Id), Status: 3, Models: "m1"})
+		fake.addChannel(fakeRemoteChannel{ID: state.manual, Name: service.BuildChannelPushRemoteName(manual.Name, site.Id, manual.Id), Status: 2, Models: "m1"})
+		fake.addChannel(fakeRemoteChannel{ID: state.own, Name: service.BuildChannelPushRemoteName(own.Name, site.Id, own.Id), Status: 1, Models: "m1"})
+		states = append(states, state)
+	}
+	changed, err := model.SetSubAccountChannelsFrozen(provider.Id, sub.Id, true, common.GetTimestamp())
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	for _, state := range states {
+		run := channelPushRunSyncOnce(t, db, sub.Id, state.site, state.fake, channelPushTestOptions(&fakeSleepRecorder{}))
+		require.Equal(t, model.ChannelPushRunTypeSubAccountFreeze, run.RunType)
+		assert.Equal(t, model.ChannelPushRunSuccess, run.Status)
+		assert.Zero(t, run.TaskId)
+		assert.Equal(t, sub.Id, run.SubAccountUserId)
+		assert.Equal(t, "freeze-all-x", run.SubAccountUsername)
+		assert.Equal(t, 1, run.DisableCount)
+		assert.Equal(t, 2, run.UnchangedCount)
+		assert.Zero(t, run.CreateCount)
+		assert.Zero(t, run.UpdateModelsCount)
+
+		disabled := state.fake.recorded(http.MethodPost, "/api/channel/"+strconv.Itoa(state.enabled)+"/status")
+		require.Len(t, disabled, 1)
+		assert.JSONEq(t, `{"status":2}`, disabled[0].Body)
+		for _, untouched := range []int{state.auto, state.manual, state.own} {
+			assert.Empty(t, state.fake.recorded(http.MethodPost, "/api/channel/"+strconv.Itoa(untouched)+"/status"))
+		}
+		assert.Empty(t, state.fake.recorded(http.MethodPost, "/api/channel/"))
+		assertChannelPushSentNoDelete(t, state.fake)
+		for _, action := range channelPushRunActions(t, run) {
+			assert.NotEqual(t, service.ChannelPushCreate, action.Category)
+			assert.NotEqual(t, service.ChannelPushUpdateModels, action.Category)
+		}
+	}
+	assert.Equal(t, 2, states[0].fake.channelsNamed(service.BuildChannelPushRemoteName(enabled.Name, site1.Id, enabled.Id))[0].Status)
+	assert.Equal(t, 2, states[1].fake.channelsNamed(service.BuildChannelPushRemoteName(enabled.Name, site2.Id, enabled.Id))[0].Status)
+}
+
+func TestChannelPushSubAccountUnfreezeOnlyTaskSites(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site1 := channelPushSeedSite(t, db, "unfreeze-1")
+	site2 := channelPushSeedSite(t, db, "unfreeze-2")
+	provider := channelPushSeedSupplier(t, db, "unfreeze-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "unfreeze-x", common.UserStatusEnabled)
+	channelPushNewTask(t, db, site1.Id, provider.Id)
+	restore := channelPushSeedChannel(t, db, sub, "unfreeze-restore", 1, "m1", constant.ChannelTypeOpenAI)
+	stop := channelPushSeedChannel(t, db, sub, "unfreeze-stop", 2, "m1", constant.ChannelTypeOpenAI)
+	missing := channelPushSeedChannel(t, db, sub, "unfreeze-missing", 1, "m1", constant.ChannelTypeOpenAI)
+	require.NoError(t, model.RegisterChannelPushSubAccountSyncs(db, sub.Id, common.GetTimestamp()))
+
+	const restoreRemote, stopRemote = 301, 302
+	fake1 := newFakeNewAPISite(t)
+	fake1.addChannel(fakeRemoteChannel{ID: restoreRemote, Name: service.BuildChannelPushRemoteName(restore.Name, site1.Id, restore.Id), Status: 2, Models: "m1"})
+	fake1.addChannel(fakeRemoteChannel{ID: stopRemote, Name: service.BuildChannelPushRemoteName(stop.Name, site1.Id, stop.Id), Status: 1, Models: "m1"})
+	run1 := channelPushRunSyncOnce(t, db, sub.Id, site1, fake1, channelPushTestOptions(&fakeSleepRecorder{}))
+	require.Equal(t, model.ChannelPushRunTypeSubAccountUnfreeze, run1.RunType)
+	assert.Equal(t, model.ChannelPushRunSuccess, run1.Status)
+	assert.Equal(t, 1, run1.EnableCount)
+	assert.Equal(t, 1, run1.DisableCount)
+	assert.Zero(t, run1.CreateCount)
+	enable := fake1.recorded(http.MethodPost, "/api/channel/"+strconv.Itoa(restoreRemote)+"/status")
+	require.Len(t, enable, 1)
+	assert.JSONEq(t, `{"status":1}`, enable[0].Body)
+	disable := fake1.recorded(http.MethodPost, "/api/channel/"+strconv.Itoa(stopRemote)+"/status")
+	require.Len(t, disable, 1)
+	assert.JSONEq(t, `{"status":2}`, disable[0].Body)
+	assert.Empty(t, fake1.recorded(http.MethodPost, "/api/channel/"))
+	for _, action := range channelPushRunActions(t, run1) {
+		assert.NotEqual(t, missing.Id, action.LocalChannelID, "a channel without a remote copy is not created")
+	}
+	assertChannelPushSentNoDelete(t, fake1)
+
+	fake2 := newFakeNewAPISite(t)
+	run2 := channelPushRunSyncOnce(t, db, sub.Id, site2, fake2, channelPushTestOptions(&fakeSleepRecorder{}))
+	require.Equal(t, model.ChannelPushRunTypeSubAccountUnfreeze, run2.RunType)
+	assertChannelPushSyncNotNeeded(t, fake2, run2)
+}
+
+// Once the provider is no longer a channel supplier, or the sub-account is
+// deleted, an unfreeze has nothing to restore and stays away from the site,
+// while a freeze still disables the sub-account's channels there: it only ever
+// disables, and the channels pushed earlier must not stay enabled.
+func TestChannelPushSubAccountSyncNotNeeded(t *testing.T) {
+	db := setupChannelPushTest(t)
+	cases := []struct {
+		name string
+		lose func(t *testing.T, provider, frozen, unfrozen *model.User)
+	}{
+		{"provider no longer a channel supplier", func(t *testing.T, provider, _, _ *model.User) {
+			require.NoError(t, db.Model(&model.User{}).Where("id = ?", provider.Id).Update("role", common.RoleCommonUser).Error)
+		}},
+		{"sub-account deleted", func(t *testing.T, _, frozen, unfrozen *model.User) {
+			require.NoError(t, db.Delete(frozen).Error)
+			require.NoError(t, db.Delete(unfrozen).Error)
+		}},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := "lost" + strconv.Itoa(i)
+			site := channelPushSeedSite(t, db, prefix+"-site")
+			provider := channelPushSeedSupplier(t, db, prefix+"-p")
+			frozen := channelPushSeedSubAccount(t, db, provider, prefix+"-frozen", common.UserStatusEnabled)
+			unfrozen := channelPushSeedSubAccount(t, db, provider, prefix+"-unfrozen", common.UserStatusEnabled)
+			// The provider still pushes to the site, so nothing but the lost
+			// provider or sub-account keeps the unfreeze away from it.
+			channelPushNewTask(t, db, site.Id, provider.Id)
+			frozenLocal := channelPushSeedChannel(t, db, frozen, prefix+"-frozen-c", 1, "m1", constant.ChannelTypeOpenAI)
+			unfrozenLocal := channelPushSeedChannel(t, db, unfrozen, prefix+"-unfrozen-c", 1, "m1", constant.ChannelTypeOpenAI)
+			for _, change := range []struct {
+				user   *model.User
+				frozen bool
+			}{{frozen, true}, {unfrozen, true}, {unfrozen, false}} {
+				changed, err := model.SetSubAccountChannelsFrozen(provider.Id, change.user.Id, change.frozen, common.GetTimestamp())
+				require.NoError(t, err)
+				require.True(t, changed)
+			}
+			tc.lose(t, provider, frozen, unfrozen)
+
+			const enabledRemote, disabledRemote = 401, 402
+			freezeFake := newFakeNewAPISite(t)
+			freezeFake.addChannel(fakeRemoteChannel{ID: enabledRemote,
+				Name: service.BuildChannelPushRemoteName(frozenLocal.Name, site.Id, frozenLocal.Id), Status: 1, Models: "m1"})
+			freeze := channelPushRunSyncOnce(t, db, frozen.Id, site, freezeFake, channelPushTestOptions(&fakeSleepRecorder{}))
+			require.Equal(t, model.ChannelPushRunTypeSubAccountFreeze, freeze.RunType)
+			assert.Equal(t, model.ChannelPushRunSuccess, freeze.Status)
+			assert.Empty(t, freeze.ErrorMessage)
+			assert.Equal(t, 1, freeze.DisableCount)
+			disabled := freezeFake.recorded(http.MethodPost, "/api/channel/"+strconv.Itoa(enabledRemote)+"/status")
+			require.Len(t, disabled, 1)
+			assert.JSONEq(t, `{"status":2}`, disabled[0].Body)
+			assert.Empty(t, freezeFake.recorded(http.MethodPost, "/api/channel/"))
+			assertChannelPushSentNoDelete(t, freezeFake)
+
+			unfreezeFake := newFakeNewAPISite(t)
+			unfreezeFake.addChannel(fakeRemoteChannel{ID: disabledRemote,
+				Name: service.BuildChannelPushRemoteName(unfrozenLocal.Name, site.Id, unfrozenLocal.Id), Status: 2, Models: "m1"})
+			unfreeze := channelPushRunSyncOnce(t, db, unfrozen.Id, site, unfreezeFake, channelPushTestOptions(&fakeSleepRecorder{}))
+			require.Equal(t, model.ChannelPushRunTypeSubAccountUnfreeze, unfreeze.RunType)
+			assertChannelPushSyncNotNeeded(t, unfreezeFake, unfreeze)
+		})
+	}
+}
+
+func TestChannelPushSubAccountSyncRetry(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "retry-site")
+	provider := channelPushSeedSupplier(t, db, "retry-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "retry-x", common.UserStatusEnabled)
+	channelPushSeedChannel(t, db, sub, "retry-c", 1, "m1", constant.ChannelTypeOpenAI)
+	changed, err := model.SetSubAccountChannelsFrozen(provider.Id, sub.Id, true, common.GetTimestamp())
+	require.NoError(t, err)
+	require.True(t, changed)
+	fake := newFakeNewAPISite(t)
+	fake.fail(http.MethodGet, "/api/channel/", fakeResponse{status: http.StatusInternalServerError})
+	fake.fail(http.MethodGet, "/api/channel/", fakeResponse{status: http.StatusInternalServerError})
+	// No retry inside one run, so each run fails at its first list request.
+	options := service.ChannelPushClientOptions{MaxRetries: 0, Pace: 0, Timeout: 200 * time.Millisecond, Sleep: (&fakeSleepRecorder{}).sleep}
+	loadSync := func() model.ChannelPushSubAccountSync {
+		t.Helper()
+		var sync model.ChannelPushSubAccountSync
+		require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", sub.Id, site.Id).First(&sync).Error)
+		return sync
+	}
+
+	first := channelPushRunSyncOnce(t, db, sub.Id, site, fake, options)
+	assert.Equal(t, model.ChannelPushRunFailed, first.Status)
+	assert.Equal(t, "The site's channel list could not be read completely: {{detail}}", channelPushRunError(t, first).Key)
+	afterFirst := loadSync()
+	assert.Equal(t, 1, afterFirst.Attempts)
+	assert.EqualValues(t, first.FinishedAt+60, afterFirst.NextAttemptAt)
+
+	second := channelPushRunSyncOnce(t, db, sub.Id, site, fake, options)
+	assert.Equal(t, model.ChannelPushRunFailed, second.Status)
+	afterSecond := loadSync()
+	assert.Equal(t, 2, afterSecond.Attempts)
+	assert.EqualValues(t, second.FinishedAt+120, afterSecond.NextAttemptAt)
+}
+
+func TestChannelPushSubAccountSyncRequeueKeepsNewRegistration(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "requeue-site")
+	provider := channelPushSeedSupplier(t, db, "requeue-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "requeue-x", common.UserStatusEnabled)
+	require.NoError(t, model.RegisterChannelPushSubAccountSyncs(db, sub.Id, 1111))
+	var sync model.ChannelPushSubAccountSync
+	require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", sub.Id, site.Id).First(&sync).Error)
+	run, ok, err := model.ClaimChannelPushSubAccountSync(sync, 1111)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// The provider freezes or unfreezes again while the run is on its way.
+	require.NoError(t, model.RegisterChannelPushSubAccountSyncs(db, sub.Id, 2222))
+
+	run.Status = model.ChannelPushRunFailed
+	require.NoError(t, model.FinishChannelPushRun(run, 3333))
+	require.NoError(t, model.SettleChannelPushSubAccountSync(run, 3333, func(int) time.Duration { return time.Minute }))
+
+	var stored model.ChannelPushSubAccountSync
+	require.NoError(t, db.First(&stored, sync.Id).Error)
+	assert.EqualValues(t, 2222, stored.NextAttemptAt, "the old result does not overwrite the new registration")
+	assert.Zero(t, stored.Attempts)
+	assert.Equal(t, run.Id, stored.LastRunId)
+}
+
+func TestFinishChannelPushRunSkipsSubAccountSync(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site := channelPushSeedSite(t, db, "skip-task-site")
+	provider := channelPushSeedSupplier(t, db, "skip-task-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "skip-task-x", common.UserStatusEnabled)
+	task := channelPushNewTask(t, db, site.Id, provider.Id)
+	require.NoError(t, db.Model(&model.ChannelPushTask{}).Where("id = ?", task.Id).
+		Updates(map[string]any{"last_finished_at": 111, "next_run_at": 222}).Error)
+	changed, err := model.SetSubAccountChannelsFrozen(provider.Id, sub.Id, true, common.GetTimestamp())
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	fake := newFakeNewAPISite(t)
+	run := channelPushRunSyncOnce(t, db, sub.Id, site, fake, channelPushTestOptions(&fakeSleepRecorder{}))
+	require.Equal(t, model.ChannelPushRunSuccess, run.Status)
+	assert.Zero(t, run.TaskId)
+
+	var stored model.ChannelPushTask
+	require.NoError(t, db.First(&stored, task.Id).Error)
+	assert.EqualValues(t, 111, stored.LastFinishedAt)
+	assert.EqualValues(t, 222, stored.NextRunAt)
+}
+
+func TestRecoverChannelPushRunsRequeuesSubAccountSync(t *testing.T) {
+	db := setupChannelPushTest(t)
+	site1 := channelPushSeedSite(t, db, "recover-sync-1")
+	site2 := channelPushSeedSite(t, db, "recover-sync-2")
+	provider := channelPushSeedSupplier(t, db, "recover-sync-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "recover-sync-x", common.UserStatusEnabled)
+	require.NoError(t, model.RegisterChannelPushSubAccountSyncs(db, sub.Id, 1000))
+	claim := func(site *model.ThirdPartySite) *model.ChannelPushRun {
+		t.Helper()
+		var sync model.ChannelPushSubAccountSync
+		require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", sub.Id, site.Id).First(&sync).Error)
+		run, ok, err := model.ClaimChannelPushSubAccountSync(sync, 1000)
+		require.NoError(t, err)
+		require.True(t, ok)
+		return run
+	}
+	busy := claim(site1)
+	stranded := claim(site2)
+
+	recovered, err := model.RecoverChannelPushRuns(5000, "The run was interrupted by a service restart", nil, []int{busy.Id})
+	require.NoError(t, err)
+	assert.Equal(t, 1, recovered)
+
+	var stored model.ChannelPushRun
+	require.NoError(t, db.First(&stored, stranded.Id).Error)
+	assert.Equal(t, model.ChannelPushRunFailed, stored.Status)
+	assert.EqualValues(t, 5000, stored.FinishedAt)
+	assert.Equal(t, "The run was interrupted by a service restart", channelPushRunError(t, stored).Key)
+	var busyRun model.ChannelPushRun
+	require.NoError(t, db.First(&busyRun, busy.Id).Error)
+	assert.Equal(t, model.ChannelPushRunRunning, busyRun.Status)
+
+	syncOf := func(site *model.ThirdPartySite) model.ChannelPushSubAccountSync {
+		t.Helper()
+		var sync model.ChannelPushSubAccountSync
+		require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", sub.Id, site.Id).First(&sync).Error)
+		return sync
+	}
+	requeued := syncOf(site2)
+	assert.EqualValues(t, 5000, requeued.NextAttemptAt)
+	assert.Equal(t, stranded.Id, requeued.LastRunId)
+	assert.Zero(t, syncOf(site1).NextAttemptAt)
+}
+
+// A synchronization whose failed or partial result was saved but never settled,
+// as when the settlement kept failing or the process stopped in between, is
+// queued again by the next recovery, unless its run is still busy settling.
+func TestRecoverChannelPushRunsRequeuesUnsettledSubAccountSync(t *testing.T) {
+	db := setupChannelPushTest(t)
+	provider := channelPushSeedSupplier(t, db, "unsettled-p")
+	sub := channelPushSeedSubAccount(t, db, provider, "unsettled-x", common.UserStatusEnabled)
+	cases := []struct {
+		name     string
+		status   string
+		settled  bool
+		busy     bool
+		wantNext int64
+	}{
+		{"failed, never settled", model.ChannelPushRunFailed, false, false, 5000},
+		{"partial, never settled", model.ChannelPushRunPartial, false, false, 5000},
+		{"failed, still settling", model.ChannelPushRunFailed, false, true, 0},
+		{"failed, settled with its backoff", model.ChannelPushRunFailed, true, false, 1060},
+		{"succeeded, never settled", model.ChannelPushRunSuccess, false, false, 0},
+	}
+	sites := make([]*model.ThirdPartySite, len(cases))
+	for i := range cases {
+		sites[i] = channelPushSeedSite(t, db, "unsettled-"+strconv.Itoa(i))
+	}
+	require.NoError(t, model.RegisterChannelPushSubAccountSyncs(db, sub.Id, 1000))
+	var busyRunIds []int
+	for i, tc := range cases {
+		var sync model.ChannelPushSubAccountSync
+		require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", sub.Id, sites[i].Id).First(&sync).Error)
+		run, ok, err := model.ClaimChannelPushSubAccountSync(sync, 1000)
+		require.NoError(t, err)
+		require.True(t, ok)
+		run.Status = tc.status
+		require.NoError(t, model.FinishChannelPushRun(run, 1000), tc.name)
+		if tc.settled {
+			require.NoError(t, model.SettleChannelPushSubAccountSync(run, 1000, func(int) time.Duration { return time.Minute }), tc.name)
+		}
+		if tc.busy {
+			busyRunIds = append(busyRunIds, run.Id)
+		}
+	}
+
+	recovered, err := model.RecoverChannelPushRuns(5000, "The run ended without saving its result", nil, busyRunIds)
+	require.NoError(t, err)
+	assert.Zero(t, recovered, "no run is left in running")
+
+	for i, tc := range cases {
+		var sync model.ChannelPushSubAccountSync
+		require.NoError(t, db.Where("sub_account_user_id = ? AND site_id = ?", sub.Id, sites[i].Id).First(&sync).Error)
+		assert.EqualValues(t, tc.wantNext, sync.NextAttemptAt, tc.name)
+	}
 }
 
 func TestChannelPushRunKeepsSecretsOut(t *testing.T) {
@@ -1745,7 +2478,7 @@ func TestChannelPushScheduling(t *testing.T) {
 		// A save made while the process was down wins over the recovery.
 		setQueue(saved.Id, true, 7777)
 
-		recovered, err := model.RecoverChannelPushRuns(5000, "The run was interrupted by a service restart", nil)
+		recovered, err := model.RecoverChannelPushRuns(5000, "The run was interrupted by a service restart", nil, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 3, recovered)
 		for taskId, run := range runs {
@@ -1761,7 +2494,7 @@ func TestChannelPushScheduling(t *testing.T) {
 		assert.EqualValues(t, 0, load(once.Id).NextRunAt)
 		assert.EqualValues(t, 7777, load(saved.Id).NextRunAt)
 
-		again, err := model.RecoverChannelPushRuns(6000, "The run was interrupted by a service restart", nil)
+		again, err := model.RecoverChannelPushRuns(6000, "The run was interrupted by a service restart", nil, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 0, again)
 	})
@@ -1780,7 +2513,7 @@ func TestChannelPushScheduling(t *testing.T) {
 			runs[task.Id] = run
 		}
 
-		healed, err := model.RecoverChannelPushRuns(8000, "The run ended without saving its result", []int{busy.Id})
+		healed, err := model.RecoverChannelPushRuns(8000, "The run ended without saving its result", []int{busy.Id}, nil)
 		require.NoError(t, err)
 		assert.Equal(t, 2, healed)
 		for _, task := range []model.ChannelPushTask{stranded, strandedOnce} {

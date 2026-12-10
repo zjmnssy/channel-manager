@@ -32,6 +32,16 @@ export const PAYABLE_BILL_QUERY_KEYS = {
   taskSites: (id: number) => ['payable-bills', 'task-sites', id],
   usages: (query: PayableBillQuery) => ['payable-bills', 'usages', query],
   providers: (query: PayableBillQuery) => ['payable-bills', 'providers', query],
+  subAccountUsages: (query: PayableBillQuery) => [
+    'payable-bills',
+    'sub-account-usages',
+    query,
+  ],
+  subAccountBills: (query: PayableBillQuery) => [
+    'payable-bills',
+    'sub-account-bills',
+    query,
+  ],
   settlements: (query: PayableSettlementQuery) => [
     'payable-bills',
     'settlements',
@@ -42,6 +52,14 @@ export const PAYABLE_BILL_QUERY_KEYS = {
 
 /** The provider filter value of rows whose provider is unknown. */
 export const UNKNOWN_PROVIDER_VALUE = '0'
+
+/** The sub-account filter value of the provider's own rows. */
+export const MYSELF_SUB_ACCOUNT_VALUE = '0'
+
+/** The tabs that list a provider's sub-accounts only, so "myself" does not apply. */
+export function isSubAccountTab(tab?: string): boolean {
+  return tab === 'subAccountUsages' || tab === 'subAccountBills'
+}
 
 export const SETTLEMENT_METHODS: PayableSettlementMethod[] = [
   'channel',

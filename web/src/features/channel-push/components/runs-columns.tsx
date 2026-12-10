@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { TableId } from '@/components/table-id'
 import { TruncatedText } from '@/components/truncated-text'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Tooltip,
@@ -32,7 +33,10 @@ import {
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
-import { CHANNEL_PUSH_CATEGORIES } from '../constants'
+import {
+  CHANNEL_PUSH_CATEGORIES,
+  CHANNEL_PUSH_RUN_TYPE_LABELS,
+} from '../constants'
 import type {
   ChannelPushCategory,
   ChannelPushRun,
@@ -90,7 +94,22 @@ export function useRunsColumns(
       {
         accessorKey: 'task_id',
         header: t('Owning Task ID'),
-        cell: ({ row }) => <TableId value={row.original.task_id} />,
+        cell: ({ row }) => {
+          const runTypeLabel =
+            CHANNEL_PUSH_RUN_TYPE_LABELS[row.original.run_type ?? 'task']
+          return (
+            <span className='flex items-center gap-1.5'>
+              {row.original.task_id === 0 ? (
+                '—'
+              ) : (
+                <TableId value={row.original.task_id} />
+              )}
+              {runTypeLabel && (
+                <Badge variant='secondary'>{t(runTypeLabel)}</Badge>
+              )}
+            </span>
+          )
+        },
       },
       {
         accessorKey: 'started_at',
@@ -140,14 +159,22 @@ export function useRunsColumns(
         id: 'supplier_names',
         header: t('Supplier Username'),
         meta: { mobileTitle: true },
-        cell: ({ row }) => (
-          <TruncatedText
-            text={row.original.suppliers
-              .map((supplier) => supplier.username)
-              .join(', ')}
-            maxWidth='max-w-[200px]'
-          />
-        ),
+        cell: ({ row }) => {
+          const supplierNames = row.original.suppliers
+            .map((supplier) => supplier.username)
+            .join(', ')
+          const subAccount = row.original.sub_account_username
+          return (
+            <TruncatedText
+              text={
+                supplierNames && subAccount
+                  ? `${supplierNames} / ${subAccount}`
+                  : supplierNames || subAccount || ''
+              }
+              maxWidth='max-w-[200px]'
+            />
+          )
+        },
       },
       {
         accessorKey: 'site_id',

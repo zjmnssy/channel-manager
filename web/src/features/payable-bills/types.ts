@@ -113,6 +113,10 @@ export type PayableUsage = {
   provider_name: string
   provider_source: PayableProviderSource
   payable_discount: number | null
+  // The effective sub-account of the row: 0 and an empty name when none. A
+  // provider sub-account's rows leave them out.
+  sub_account_user_id?: number
+  sub_account_username?: string
   synced_at: number
   created_time: number
   updated_time: number
@@ -130,6 +134,9 @@ export type PayableBillFilter = {
   end_date: number
   site_ids?: number[]
   provider_ids?: number[] // 0 = unknown provider
+  // A provider's usage details take 0 for its own rows; its sub-account tabs
+  // take sub-accounts only. Other lists do not take it.
+  sub_account_ids?: number[]
 }
 
 export type PayableBillQuery = PayableBillFilter & {
@@ -137,6 +144,7 @@ export type PayableBillQuery = PayableBillFilter & {
   page_size: number
 }
 
+// A provider sub-account gets only bill_date and amount.
 export type PayableProviderBill = {
   bill_date: number
   provider_id: number // 0 = unknown provider
@@ -210,4 +218,16 @@ export type PayableSettlementQuery = {
   page_size: number
   provider_ids: number[]
   methods: PayableSettlementMethod[]
+}
+
+/** A provider's bill of one day and one sub-account; the amounts read like a provider bill's. */
+export type PayableSubAccountBill = {
+  bill_date: number
+  sub_account_user_id: number
+  sub_account_username: string
+  amount: string
+  discount: number | null
+  discount_mixed: boolean
+  discount_missing: boolean
+  payable_amount: string | null
 }

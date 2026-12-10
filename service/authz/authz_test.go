@@ -70,6 +70,21 @@ func TestChannelSupplierRoleBaseline(t *testing.T) {
 	assert.False(t, Can(2, common.RoleAdminUser, ChannelSensitiveWrite)) // admin baseline unchanged
 }
 
+// TestSubAccountResolvesToChannelSupplier gives a provider sub-account the
+// channel supplier baseline: the same channel permissions and no secret view.
+func TestSubAccountResolvesToChannelSupplier(t *testing.T) {
+	require.NoError(t, Init(newAuthzTestDB(t)))
+	assert.True(t, common.IsValidateRole(common.RoleSupplierSubAccountUser))
+	for _, p := range []Permission{ChannelRead, ChannelOperate, ChannelWrite, ChannelSensitiveWrite} {
+		assert.True(t, Can(4, common.RoleSupplierSubAccountUser, p), p)
+	}
+	assert.False(t, Can(4, common.RoleSupplierSubAccountUser, ChannelSecretView))
+	assert.Equal(t,
+		Capabilities(5, common.RoleChannelSupplierUser),
+		Capabilities(4, common.RoleSupplierSubAccountUser),
+	)
+}
+
 func TestInitOnSlaveOnlyLoadsPolicies(t *testing.T) {
 	wasMaster := common.IsMasterNode
 	common.IsMasterNode = false

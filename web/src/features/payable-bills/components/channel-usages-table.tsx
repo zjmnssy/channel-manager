@@ -26,7 +26,7 @@ import { DataTablePage, useDataTable } from '@/components/data-table'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
 
-import { listPayableUsages } from '../api'
+import { listPayableSubAccountUsages, listPayableUsages } from '../api'
 import { PAYABLE_BILL_QUERY_KEYS } from '../constants'
 import { usePayableBillFilter } from '../hooks/use-payable-bill-filter'
 import type { PayableBillQuery, PayableUsage } from '../types'
@@ -39,7 +39,12 @@ const route = getRouteApi('/_authenticated/payable-bills/')
 // The shared toolbar reads column filters; this list filters on the server.
 const NO_COLUMN_FILTERS: ColumnFiltersState = []
 
-export function ChannelUsagesTable() {
+type ChannelUsagesTableProps = {
+  /** A provider's usage details of its sub-accounts only. */
+  subAccountOnly?: boolean
+}
+
+export function ChannelUsagesTable(props: ChannelUsagesTableProps) {
   const { t } = useTranslation()
   const search = route.useSearch()
   const navigate = route.useNavigate()
@@ -63,9 +68,13 @@ export function ChannelUsagesTable() {
   }
 
   const { data, isLoading, isFetching } = useQuery({
-    queryKey: PAYABLE_BILL_QUERY_KEYS.usages(query),
+    queryKey: props.subAccountOnly
+      ? PAYABLE_BILL_QUERY_KEYS.subAccountUsages(query)
+      : PAYABLE_BILL_QUERY_KEYS.usages(query),
     queryFn: async () => {
-      const result = await listPayableUsages(query)
+      const result = props.subAccountOnly
+        ? await listPayableSubAccountUsages(query)
+        : await listPayableUsages(query)
       if (!result.success) {
         throw createServerError(
           result,
@@ -105,7 +114,12 @@ export function ChannelUsagesTable() {
         toolbar={
           <PayableBillFilterBar
             table={table}
-            actions={<ExportPayableButton kind='usages' filter={filter} />}
+            actions={
+              <ExportPayableButton
+                kind={props.subAccountOnly ? 'subAccountUsages' : 'usages'}
+                filter={filter}
+              />
+            }
           />
         }
       />

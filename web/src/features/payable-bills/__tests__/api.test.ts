@@ -22,8 +22,13 @@ import { api } from '@/lib/api'
 
 import {
   exportPayableProviderBills,
+  exportPayableSubAccountBills,
+  exportPayableSubAccountUsages,
   exportPayableUsages,
   listPayableSettlementMethods,
+  listPayableSubAccountBills,
+  listPayableSubAccountUsages,
+  listPayableUsages,
   resettlePayableProviderBill,
   setPayableSettlementMethod,
 } from '../api'
@@ -87,6 +92,137 @@ describe('payable bill exports', () => {
         responseType: 'blob',
       })
     )
+  })
+})
+
+describe('payable sub-account requests', () => {
+  beforeEach(() => {
+    vi.mocked(api.get).mockReset()
+    vi.mocked(api.get).mockResolvedValue({ data: file })
+  })
+
+  it('exports usages with the sub-account filter, myself as 0', async () => {
+    await exportPayableUsages({
+      start_date: 20261101,
+      end_date: 20261123,
+      sub_account_ids: [0, 9],
+    })
+
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/payable_bill/usages/export',
+      expect.objectContaining({
+        params: {
+          start_date: 20261101,
+          end_date: 20261123,
+          site_ids: undefined,
+          provider_ids: undefined,
+          sub_account_ids: '0,9',
+        },
+      })
+    )
+  })
+
+  it('never sends the sub-account filter with the provider bills', async () => {
+    await exportPayableProviderBills({
+      start_date: 20261101,
+      end_date: 20261123,
+      sub_account_ids: [9],
+    })
+
+    const params = vi.mocked(api.get).mock.calls[0][1]?.params
+    expect(params).not.toHaveProperty('sub_account_ids')
+  })
+
+  it.each([
+    {
+      name: 'details',
+      run: exportPayableSubAccountUsages,
+      url: '/api/payable_bill/sub_account_usages/export',
+    },
+    {
+      name: 'bills',
+      run: exportPayableSubAccountBills,
+      url: '/api/payable_bill/sub_account_bills/export',
+    },
+  ])(
+    'exports the sub-account $name with dates and sub-accounts only',
+    async ({ run, url }) => {
+      await expect(
+        run({
+          start_date: 20261101,
+          end_date: 20261123,
+          site_ids: [3],
+          sub_account_ids: [9, 10],
+        })
+      ).resolves.toBe(file)
+
+      expect(api.get).toHaveBeenCalledWith(
+        url,
+        expect.objectContaining({
+          params: {
+            start_date: 20261101,
+            end_date: 20261123,
+            sub_account_ids: '9,10',
+          },
+          responseType: 'blob',
+        })
+      )
+    }
+  )
+
+  it.each([
+    {
+      name: 'details',
+      run: listPayableSubAccountUsages,
+      url: '/api/payable_bill/sub_account_usages',
+    },
+    {
+      name: 'bills',
+      run: listPayableSubAccountBills,
+      url: '/api/payable_bill/sub_account_bills',
+    },
+  ])('lists the sub-account $name with paging', async ({ run, url }) => {
+    const page = {
+      success: true,
+      data: { page: 2, page_size: 20, total: 0, items: [] },
+    }
+    vi.mocked(api.get).mockResolvedValue({ data: page })
+
+    await expect(
+      run({
+        p: 2,
+        page_size: 20,
+        start_date: 20261101,
+        end_date: 20261123,
+        sub_account_ids: [9],
+      })
+    ).resolves.toBe(page)
+
+    expect(api.get).toHaveBeenCalledWith(url, {
+      params: {
+        p: 2,
+        page_size: 20,
+        start_date: 20261101,
+        end_date: 20261123,
+        sub_account_ids: '9',
+      },
+    })
+  })
+
+  it('lists usages with the sub-account filter joined by commas', async () => {
+    vi.mocked(api.get).mockResolvedValue({ data: { success: true } })
+
+    await listPayableUsages({
+      p: 1,
+      page_size: 10,
+      start_date: 20261101,
+      end_date: 20261123,
+      sub_account_ids: [0],
+    })
+
+    expect(api.get).toHaveBeenCalledWith('/api/payable_bill/usages', {
+      params: expect.objectContaining({ sub_account_ids: '0' }),
+    })
   })
 })
 

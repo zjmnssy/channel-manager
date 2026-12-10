@@ -27,8 +27,12 @@ import {
 } from '@/components/data-table'
 import { BillDateRangePicker } from '@/features/receivable-bills/components/bill-date-range-picker'
 import { beijingYesterday } from '@/features/receivable-bills/lib/bill-date'
-import { useIsChannelSupplier } from '@/hooks/use-admin'
+import {
+  useIsChannelSupplier,
+  useIsSupplierSubAccount,
+} from '@/hooks/use-admin'
 
+import { isSubAccountTab } from '../constants'
 import { usePayableBillFilter } from '../hooks/use-payable-bill-filter'
 import { usePayableBillOptions } from '../hooks/use-payable-bill-options'
 
@@ -41,8 +45,10 @@ type PayableBillFilterBarProps<TData> = {
 }
 
 /**
- * The date, site and provider filters of the details and provider bills tabs.
- * A channel supplier sees only their own rows and filters by date alone.
+ * The date, site, provider and sub-account filters of the tabs. A channel
+ * supplier sees its own and its sub-accounts' rows: it filters by date and,
+ * except on the provider bills, by sub-account. A provider sub-account sees
+ * only its own rows and filters by date alone.
  */
 export function PayableBillFilterBar<TData>(
   props: PayableBillFilterBarProps<TData>
@@ -51,10 +57,18 @@ export function PayableBillFilterBar<TData>(
   const search = route.useSearch()
   const navigate = route.useNavigate()
   const supplier = useIsChannelSupplier()
-  const options = usePayableBillOptions({ enabled: !supplier })
+  const subAccount = useIsSupplierSubAccount()
+  const ownRowsOnly = supplier || subAccount
+  // The provider bills are not split by sub-account.
+  const filtersSubAccount = supplier && search.tab !== 'providers'
+  const options = usePayableBillOptions({
+    enabled: !ownRowsOnly,
+    subAccounts: filtersSubAccount,
+  })
   const filter = usePayableBillFilter()
   const siteValues = search.sites ?? []
   const providerValues = search.providers ?? []
+  const subAccountValues = (filter.sub_account_ids ?? []).map(String)
 
   // A filter change starts again from the first page.
   const updateFilters = (patch: Record<string, unknown>) =>
@@ -66,7 +80,8 @@ export function PayableBillFilterBar<TData>(
     search.start !== undefined ||
     search.end !== undefined ||
     filter.site_ids.length > 0 ||
-    filter.provider_ids.length > 0
+    filter.provider_ids.length > 0 ||
+    (filtersSubAccount && (search.subAccounts ?? []).length > 0)
 
   return (
     <DataTableToolbar
@@ -80,6 +95,7 @@ export function PayableBillFilterBar<TData>(
           end: undefined,
           sites: undefined,
           providers: undefined,
+          subAccounts: undefined,
         })
       }
       customSearch={
@@ -90,7 +106,7 @@ export function PayableBillFilterBar<TData>(
             max={beijingYesterday()}
             onChange={(start, end) => updateFilters({ start, end })}
           />
-          {!supplier && (
+          {!ownRowsOnly && (
             <>
               <DataTableFacetedFilter
                 title={t('Site Name')}
@@ -105,6 +121,18 @@ export function PayableBillFilterBar<TData>(
                 onValueChange={(providers) => updateFilters({ providers })}
               />
             </>
+          )}
+          {filtersSubAccount && (
+            <DataTableFacetedFilter
+              title={t('Sub-account')}
+              options={
+                isSubAccountTab(search.tab)
+                  ? options.subAccountOptions
+                  : options.selfSubAccountOptions
+              }
+              value={subAccountValues}
+              onValueChange={(subAccounts) => updateFilters({ subAccounts })}
+            />
           )}
         </>
       }

@@ -160,6 +160,15 @@ it('administrator viewing a common user sees no supplier items', async () => {
   expect(screen.getByRole('menuitem', { name: 'Promote' })).toBeInTheDocument()
 })
 
+it('a provider sub-account row can be disabled and deleted but is never promoted or demoted', async () => {
+  await openMenuAs(100, 4)
+  expect(screen.getByRole('menuitem', { name: 'Disable' })).toBeInTheDocument()
+  expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument()
+  for (const name of ['Promote', 'Demote']) {
+    expect(screen.queryByRole('menuitem', { name })).not.toBeInTheDocument()
+  }
+})
+
 it('Set as channel supplier asks for the payable discount, then verifies and sends both', async () => {
   requestVerification.mockResolvedValue({ proof_token: 'proof-1' })
   vi.mocked(manageUser).mockResolvedValue({ success: true })

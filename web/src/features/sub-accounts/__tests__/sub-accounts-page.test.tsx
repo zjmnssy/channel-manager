@@ -313,8 +313,7 @@ describe('SubAccounts page', () => {
     expect(subAccountApi.manageSubAccount).not.toHaveBeenCalled()
   })
 
-  it('verifies first and then creates the sub-account', async () => {
-    requestVerification.mockResolvedValue({ proof_token: 'create-proof' })
+  it('creates the sub-account without asking for a security proof', async () => {
     vi.mocked(subAccountApi.createSubAccount).mockResolvedValue({
       success: true,
       data: { ...base, id: 21, username: 'new-sub' },
@@ -325,21 +324,13 @@ describe('SubAccounts page', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Create' }))
 
     await waitFor(() =>
-      expect(subAccountApi.createSubAccount).toHaveBeenCalledWith(
-        {
-          username: 'new-sub',
-          display_name: 'New Sub',
-          password: 'password-1',
-        },
-        'create-proof'
-      )
+      expect(subAccountApi.createSubAccount).toHaveBeenCalledWith({
+        username: 'new-sub',
+        display_name: 'New Sub',
+        password: 'password-1',
+      })
     )
-    expect(requestVerification).toHaveBeenCalledWith(
-      expect.objectContaining({ scope: 'supplier.sub_account.create' })
-    )
-    expect(requestVerification.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(subAccountApi.createSubAccount).mock.invocationCallOrder[0]
-    )
+    expect(requestVerification).not.toHaveBeenCalled()
   })
 
   it('does not submit when the two passwords differ', async () => {
@@ -351,7 +342,6 @@ describe('SubAccounts page', () => {
     expect(
       await within(dialog).findByText('Passwords do not match')
     ).toBeInTheDocument()
-    expect(requestVerification).not.toHaveBeenCalled()
     expect(subAccountApi.createSubAccount).not.toHaveBeenCalled()
   })
 
@@ -366,7 +356,6 @@ describe('SubAccounts page', () => {
         'Password must contain between 8 and 128 characters.'
       )
     ).toBeInTheDocument()
-    expect(requestVerification).not.toHaveBeenCalled()
     expect(subAccountApi.createSubAccount).not.toHaveBeenCalled()
   })
 

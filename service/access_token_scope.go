@@ -241,7 +241,6 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeLogin:                 "",
 	// A channel supplier signs in with a dashboard session to manage its
 	// sub-accounts.
-	VerificationScopeSubAccountCreate: "",
 	VerificationScopeSubAccountUpdate: "",
 	VerificationScopeSubAccountManage: "",
 }

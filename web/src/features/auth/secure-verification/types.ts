@@ -46,7 +46,6 @@ export type SecurityProofScope =
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
-  | 'supplier.sub_account.create'
   | 'supplier.sub_account.update'
   | 'supplier.sub_account.manage'
 

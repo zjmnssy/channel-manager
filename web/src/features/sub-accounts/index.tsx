@@ -60,8 +60,6 @@ export function SubAccounts() {
       <SubAccountCreateDialog
         open={createOpen}
         onOpenChange={setCreateOpen}
-        requestVerification={verification.requestVerification}
-        verificationActive={verification.isActive}
         onCreated={() =>
           void queryClient.invalidateQueries({
             queryKey: SUB_ACCOUNT_QUERY_KEYS.all,

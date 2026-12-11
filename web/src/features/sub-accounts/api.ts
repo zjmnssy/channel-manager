@@ -55,12 +55,11 @@ export async function getSubAccountOptions(): Promise<SubAccountOption[]> {
   )
 }
 
-/** Needs a `supplier.sub_account.create` proof. */
+/** Creates a sub-account of the provider; no step-up proof is needed. */
 export async function createSubAccount(
-  body: SubAccountCreateBody,
-  proofToken: string
+  body: SubAccountCreateBody
 ): Promise<ApiResponse<SubAccount>> {
-  const res = await api.post(`${BASE}/`, body, proofConfig(proofToken))
+  const res = await api.post(`${BASE}/`, body)
   return res.data
 }
 

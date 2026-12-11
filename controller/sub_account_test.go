@@ -144,10 +144,10 @@ func countConsumedProofs(t *testing.T, db *gorm.DB) int64 {
 	return count
 }
 
-// TestCreateSubAccount: a provider creates a sub-account only with a proof.
-// The sub-account is enabled, belongs to the provider and starts without the
-// sign-up quota and its log. A username already taken, also by a deleted user,
-// is refused before the proof is spent.
+// TestCreateSubAccount: a provider creates a sub-account without a security
+// proof. The sub-account is enabled, belongs to the provider and starts
+// without the sign-up quota and its log. A username already taken, also by a
+// deleted user, is refused.
 func TestCreateSubAccount(t *testing.T) {
 	db, router := setupSubAccountTest(t)
 	provider := createSubAccountActor(t, db, "create-provider", common.RoleChannelSupplierUser, 0)
@@ -158,15 +158,7 @@ func TestCreateSubAccount(t *testing.T) {
 		return fmt.Sprintf(`{"username":%q,"display_name":"Created Sub","password":"created-sub-password"}`, username)
 	}
 
-	status, result := subAccountCall(t, router, provider, http.MethodPost, "/api/sub_account/", "", createBody("created-sub"))
-	assert.Equal(t, http.StatusForbidden, status)
-	assert.Equal(t, "SECURITY_PROOF_REQUIRED", result.Code)
-	var count int64
-	require.NoError(t, db.Unscoped().Model(&model.User{}).Where("username = ?", "created-sub").Count(&count).Error)
-	assert.Zero(t, count)
-
-	proof := provider.proof(t, service.VerificationScopeSubAccountCreate, nil)
-	_, result = subAccountCall(t, router, provider, http.MethodPost, "/api/sub_account/", proof, createBody("created-sub"))
+	_, result := subAccountCall(t, router, provider, http.MethodPost, "/api/sub_account/", "", createBody("created-sub"))
 	require.True(t, result.Success, result.Message)
 	var created model.User
 	require.NoError(t, db.Where("username = ?", "created-sub").First(&created).Error)
@@ -190,20 +182,19 @@ func TestCreateSubAccount(t *testing.T) {
 	require.NotNil(t, audit.Other.Op)
 	params, err := common.Marshal(audit.Other.Op.Params)
 	require.NoError(t, err)
-	assert.JSONEq(t, fmt.Sprintf(`{"username":"created-sub","id":%d,"target_user_id":%d,"verification_method":"password"}`, created.Id, created.Id), string(params))
+	assert.JSONEq(t, fmt.Sprintf(`{"username":"created-sub","id":%d,"target_user_id":%d}`, created.Id, created.Id), string(params))
 	auditJSON, err := common.Marshal(audit)
 	require.NoError(t, err)
-	for _, secret := range []string{"created-sub-password", proof, provider.token} {
+	for _, secret := range []string{"created-sub-password", provider.token} {
 		assert.NotContains(t, string(auditJSON), secret)
 	}
 
 	for _, username := range []string{"created-sub", "gone-user"} {
-		proof := provider.proof(t, service.VerificationScopeSubAccountCreate, nil)
-		_, result := subAccountCall(t, router, provider, http.MethodPost, "/api/sub_account/", proof, createBody(username))
+		_, result := subAccountCall(t, router, provider, http.MethodPost, "/api/sub_account/", "", createBody(username))
 		assert.False(t, result.Success, username)
 		assert.Equal(t, "Username already exists or has been deleted", result.MessageKey, username)
 	}
-	assert.EqualValues(t, 1, countConsumedProofs(t, db), "a refused creation spends no proof")
+	assert.Zero(t, countConsumedProofs(t, db), "creating a sub-account needs no proof")
 }
 
 // TestSubAccountOwnership: a provider reaches only its own live sub-accounts.
@@ -566,7 +557,7 @@ func TestSubAccountListSyncState(t *testing.T) {
 func TestSubAccountVerificationScopes(t *testing.T) {
 	db, _ := setupSubAccountTest(t)
 	actor := createSubAccountActor(t, db, "scope-user", common.RoleCommonUser, 0)
-	scopes := []string{service.VerificationScopeSubAccountCreate, service.VerificationScopeSubAccountUpdate, service.VerificationScopeSubAccountManage}
+	scopes := []string{service.VerificationScopeSubAccountUpdate, service.VerificationScopeSubAccountManage}
 	for _, role := range []int{common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser, common.RoleChannelSupplierUser} {
 		require.NoError(t, db.Model(actor.user).Update("role", role).Error)
 		for _, scope := range scopes {
@@ -598,8 +589,7 @@ func TestSubAccountVerificationScopes(t *testing.T) {
 		name, scope, context string
 		err                  error
 	}{
-		{"create", service.VerificationScopeSubAccountCreate, ``, nil},
-		{"create with a target", service.VerificationScopeSubAccountCreate, `{"user_id":7}`, service.ErrVerificationContextInvalid},
+		{"create is no longer a step-up scope", "supplier.sub_account.create", ``, service.ErrProofScope},
 		{"update", service.VerificationScopeSubAccountUpdate, `{"user_id":7}`, nil},
 		{"update without a target", service.VerificationScopeSubAccountUpdate, `{}`, service.ErrVerificationContextInvalid},
 		{"update extra field", service.VerificationScopeSubAccountUpdate, `{"user_id":7,"password":"x"}`, service.ErrVerificationContextInvalid},

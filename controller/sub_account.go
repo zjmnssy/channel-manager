@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 
@@ -18,8 +17,8 @@ import (
 // The sub-account routes are behind ChannelSupplierAuth and
 // RequireExactRole(common.RoleChannelSupplierUser): the caller is a channel
 // supplier, and each route reaches only the caller's own sub-accounts. Every
-// write checks its target and parameters before it consumes a security proof,
-// so a refused request never spends one.
+// write that needs a security proof checks its target and parameters before
+// consuming one, so a refused request never spends one.
 
 // GetSubAccounts lists the caller's live sub-accounts, newest first, paged
 // like the user list; keyword matches part of the username or display name.
@@ -48,7 +47,8 @@ func GetSubAccountOptions(c *gin.Context) {
 
 // CreateSubAccount creates a sub-account of the caller and answers with its
 // list row. The fields are checked as when an administrator creates a user,
-// and a username any user has taken, deleted ones included, is refused.
+// and a username any user has taken, deleted ones included, is refused. It
+// needs no security proof.
 func CreateSubAccount(c *gin.Context) {
 	var request struct {
 		Username    string `json:"username"`
@@ -81,19 +81,14 @@ func CreateSubAccount(c *gin.Context) {
 		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
-	authorization := middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeSubAccountCreate})
-	if authorization == nil {
-		return
-	}
 	parentID := c.GetInt("id")
 	if err := model.CreateSubAccount(parentID, &user); err != nil {
 		respondSubAccountError(c, err)
 		return
 	}
 	recordManageAuditFor(c, user.Id, "supplier.sub_account.create", map[string]any{
-		"username":            user.Username,
-		"id":                  user.Id,
-		"verification_method": authorization.Method,
+		"username": user.Username,
+		"id":       user.Id,
 	})
 	respondSubAccount(c, parentID, user.Id)
 }

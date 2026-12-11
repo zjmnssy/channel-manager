@@ -38,10 +38,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { handleServerError } from '@/lib/handle-server-error'
 import { accountPasswordSchema } from '@/lib/password-policy'
-import { AuthOperationError } from '@/lib/secure-verification'
 
 import { createSubAccount } from '../api'
-import type { RequestVerification } from '../types'
 
 const NAME_MAX_LENGTH = 20
 
@@ -74,9 +72,6 @@ const emptyValues: CreateValues = {
 type SubAccountCreateDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  requestVerification: RequestVerification
-  /** The step-up dialog is showing; this one yields to it. */
-  verificationActive: boolean
   onCreated: () => void
 }
 
@@ -93,25 +88,14 @@ export function SubAccountCreateDialog(props: SubAccountCreateDialogProps) {
     props.onOpenChange(open)
   }
 
-  // The values are checked before the proof is asked for, so a typo costs
-  // no single-use proof.
   const submit = async (values: CreateValues) => {
     setPending(true)
     try {
-      const proof = await props.requestVerification({
-        scope: 'supplier.sub_account.create',
-        title: t('Verify to create sub-account'),
-        description: t('Confirm your identity before creating a sub-account.'),
+      const result = await createSubAccount({
+        username: values.username,
+        display_name: values.display_name,
+        password: values.password,
       })
-      if (!proof) return
-      const result = await createSubAccount(
-        {
-          username: values.username,
-          display_name: values.display_name,
-          password: values.password,
-        },
-        proof.proof_token
-      )
       if (!result.success) {
         handleServerError(result, t('Failed to create sub-account'))
         return
@@ -120,10 +104,7 @@ export function SubAccountCreateDialog(props: SubAccountCreateDialogProps) {
       handleOpenChange(false)
       props.onCreated()
     } catch (error) {
-      handleServerError(
-        AuthOperationError.from(error),
-        t('Failed to create sub-account')
-      )
+      handleServerError(error, t('Failed to create sub-account'))
     } finally {
       setPending(false)
     }
@@ -131,7 +112,7 @@ export function SubAccountCreateDialog(props: SubAccountCreateDialogProps) {
 
   return (
     <Dialog
-      open={props.open && !props.verificationActive}
+      open={props.open}
       onOpenChange={handleOpenChange}
       title={t('Create Sub-account')}
       contentClassName='sm:max-w-md'

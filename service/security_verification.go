@@ -47,8 +47,8 @@ const (
 	VerificationScopeAdminUserBindingClear = "admin.user.binding.clear"
 	verificationScopeAdminUserPrefix       = "admin.user."
 	// A channel supplier managing its own sub-accounts. The update and manage
-	// scopes bind the sub-account, and manage also the action.
-	VerificationScopeSubAccountCreate = "supplier.sub_account.create"
+	// scopes bind the sub-account, and manage also the action. Creating one
+	// needs no step-up proof.
 	VerificationScopeSubAccountUpdate = "supplier.sub_account.update"
 	VerificationScopeSubAccountManage = "supplier.sub_account.manage"
 )
@@ -280,8 +280,7 @@ func BindVerificationOperation(operation VerificationOperation) (VerificationBin
 		normalized = context
 	case VerificationScopePasskeyRegister, VerificationScopePasskeyDelete, VerificationScopeTwoFASetup,
 		VerificationScopeTwoFADisable, VerificationScopeTwoFABackupCodes,
-		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete,
-		VerificationScopeSubAccountCreate:
+		VerificationScopePasswordSet, VerificationScopePasswordChange, VerificationScopeAccountDelete:
 		if len(fields) != 0 {
 			return VerificationBinding{}, ErrVerificationContextInvalid
 		}
@@ -351,7 +350,7 @@ func securityVerificationPolicy(scope string, state model.UserVerificationState)
 		VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 		VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 		VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-		VerificationScopeSubAccountCreate, VerificationScopeSubAccountUpdate, VerificationScopeSubAccountManage:
+		VerificationScopeSubAccountUpdate, VerificationScopeSubAccountManage:
 		if scope == VerificationScopeAccountDelete && state.Role == common.RoleRootUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -404,7 +403,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 	}
 	// Only a channel supplier manages sub-accounts: no higher role acts for it.
 	switch scope {
-	case VerificationScopeSubAccountCreate, VerificationScopeSubAccountUpdate, VerificationScopeSubAccountManage:
+	case VerificationScopeSubAccountUpdate, VerificationScopeSubAccountManage:
 		if state.Role != common.RoleChannelSupplierUser {
 			return nil, ErrVerificationForbidden
 		}
@@ -424,7 +423,7 @@ func GetVerificationRequirements(identity AuthIdentity, scope string) (*Verifica
 				VerificationScopeAdminUserCreate, VerificationScopeAdminUserUpdate, VerificationScopeAdminUserDelete,
 				VerificationScopeAdminUserManage, VerificationScopeAdminUserPasskeyReset,
 				VerificationScopeAdminUserTwoFADisable, VerificationScopeAdminUserBindingClear,
-				VerificationScopeSubAccountCreate, VerificationScopeSubAccountUpdate, VerificationScopeSubAccountManage:
+				VerificationScopeSubAccountUpdate, VerificationScopeSubAccountManage:
 				methods[i].Available, methods[i].Reason = false, "Password authentication is disabled."
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,35 +29,49 @@ type channelPushSiteSnapshot struct {
 }
 
 // ExecuteChannelPushRun performs one claimed run against its site and always
-// finishes the record, whatever happens on the way. Saving the result is
-// retried with backoff; a run that still cannot be saved stays in running
-// until the scheduler's next scan fails it.
+// finishes the record, whatever happens on the way (see
+// finishChannelPushRunWithRetry).
 func ExecuteChannelPushRun(ctx context.Context, run *model.ChannelPushRun, options ChannelPushClientOptions) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			channelPushAbortRun(run, common.NewMessage("Internal error: {{detail}}",
-				map[string]any{"detail": truncateText(fmt.Sprint(recovered), channelPushMaxDetailLength)}))
-		}
-		sleep := options.Sleep
-		if sleep == nil {
-			sleep = channelPushSleep
-		}
-		for retry := 0; ; retry++ {
-			err := model.FinishChannelPushRun(run, common.GetTimestamp())
-			if err == nil {
-				return
-			}
-			common.SysError(common.LogText("channel push run could not be finished: run=%d attempt=%d error=%v", run.Id, retry+1, err))
-			if retry == channelPushFinishRetries {
-				return
-			}
-			// The run's own context may have ended; the result must still be saved.
-			_ = sleep(context.Background(), min(time.Second<<retry, channelPushMaxBackoff))
-		}
-	}()
+	defer finishChannelPushRunWithRetry(run, options, nil)
 
 	if abort := performChannelPushRun(ctx, run, options); abort != nil {
 		channelPushAbortRun(run, abort)
+	}
+}
+
+// finishChannelPushRunWithRetry ends the execution of a claimed run, whatever
+// happened on the way: a panic of the execution fails the run, then its result
+// is saved, retried with backoff. Once the result is saved, after, when given,
+// runs with the same finish time in the same retry loop, so its failure is
+// retried too. A run that still cannot be finished stays in running until the
+// scheduler's next scan fails it. Defer it directly: recover works only there.
+func finishChannelPushRunWithRetry(run *model.ChannelPushRun, options ChannelPushClientOptions, after func(now int64) error) {
+	if recovered := recover(); recovered != nil {
+		channelPushAbortRun(run, channelPushInternalError(fmt.Errorf("%v", recovered)))
+	}
+	sleep := options.Sleep
+	if sleep == nil {
+		sleep = channelPushSleep
+	}
+	for retry := 0; ; retry++ {
+		now := common.GetTimestamp()
+		err := model.FinishChannelPushRun(run, now)
+		if err == nil && after != nil {
+			err = after(now)
+		}
+		if err == nil {
+			return
+		}
+		if run.RunType == model.ChannelPushRunTypeTask {
+			common.SysError(common.LogText("channel push run could not be finished: run=%d attempt=%d error=%v", run.Id, retry+1, err))
+		} else {
+			common.SysError(common.LogText("channel push sub-account sync could not be finished: run=%d attempt=%d error=%v", run.Id, retry+1, err))
+		}
+		if retry == channelPushFinishRetries {
+			return
+		}
+		// The run's own context may have ended; the result must still be saved.
+		_ = sleep(context.Background(), min(time.Second<<retry, channelPushMaxBackoff))
 	}
 }
 
@@ -71,48 +86,60 @@ func channelPushAbortRun(run *model.ChannelPushRun, reason *common.Message) {
 	run.ErrorMessage = string(encoded)
 }
 
+// channelPushInternalError is the reason recorded for a failure of this
+// platform, with its detail truncated.
+func channelPushInternalError(err error) *common.Message {
+	return common.NewMessage("Internal error: {{detail}}", map[string]any{"detail": truncateText(err.Error(), channelPushMaxDetailLength)})
+}
+
+// channelPushSiteForRun reads the site of a run, or returns the reason the run
+// stops instead: the site does not exist, is disabled, or is signed in as a
+// common user.
+func channelPushSiteForRun(siteID int) (*model.ThirdPartySite, *common.Message) {
+	site, err := model.GetChannelPushSite(siteID)
+	if errors.Is(err, model.ErrThirdPartySiteNotFound) {
+		return nil, common.NewMessage("Site does not exist")
+	}
+	if err != nil {
+		return nil, channelPushInternalError(err)
+	}
+	if site.IsDisabled() {
+		return nil, common.NewMessage(model.ErrThirdPartySiteDisabled.Error())
+	}
+	if site.IsCommonUser() {
+		return nil, common.NewMessage(model.ErrChannelPushSiteNotAdmin.Error())
+	}
+	return site, nil
+}
+
+// channelPushListFailureMessage is the reason a run stops when the site's
+// channel list cannot be read. A site failure carries its own detail; anything
+// else says what was wrong with the list.
+func channelPushListFailureMessage(err error) *common.Message {
+	detail := err.Error()
+	var remoteErr *ChannelPushRemoteError
+	if errors.As(err, &remoteErr) {
+		detail = remoteErr.Detail
+	}
+	return common.NewMessage("The site's channel list could not be read completely: {{detail}}",
+		map[string]any{"detail": truncateText(detail, channelPushMaxDetailLength)})
+}
+
 // performChannelPushRun reads both sides, plans and executes the actions, and
 // fills the run's details and counts. It returns the reason when the run
 // stops before executing any action.
 func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, options ChannelPushClientOptions) *common.Message {
-	internalError := func(err error) *common.Message {
-		return common.NewMessage("Internal error: {{detail}}", map[string]any{"detail": truncateText(err.Error(), channelPushMaxDetailLength)})
+	site, abort := channelPushSiteForRun(run.SiteId)
+	if abort != nil {
+		return abort
 	}
 
-	site, err := model.GetChannelPushSite(run.SiteId)
-	if errors.Is(err, model.ErrThirdPartySiteNotFound) {
-		return common.NewMessage("Site does not exist")
-	}
-	if err != nil {
-		return internalError(err)
-	}
-	if site.IsDisabled() {
-		return common.NewMessage(model.ErrThirdPartySiteDisabled.Error())
-	}
-	if site.IsCommonUser() {
-		return common.NewMessage(model.ErrChannelPushSiteNotAdmin.Error())
-	}
-
-	client := NewChannelPushClient(site, options)
-	siteChannels, err := client.ListChannels(ctx)
-	if err != nil {
-		// A site failure carries its own detail; anything else says what was wrong with the list.
-		detail := err.Error()
-		var remoteErr *ChannelPushRemoteError
-		if errors.As(err, &remoteErr) {
-			detail = remoteErr.Detail
-		}
-		return common.NewMessage("The site's channel list could not be read completely: {{detail}}",
-			map[string]any{"detail": truncateText(detail, channelPushMaxDetailLength)})
-	}
-	siteSnapshot, err := common.Marshal(channelPushSiteSnapshot{FetchedAt: common.GetTimestamp(), Channels: siteChannels})
-	if err != nil {
-		return internalError(err)
-	}
-
+	// The targets are read before the site's channels. A sub-account frozen
+	// after this read still has its channels planned as before; each enable or
+	// create of one of them checks the freeze again.
 	var refs []model.ChannelPushSupplierRef
 	if err := common.UnmarshalJsonStr(run.Suppliers, &refs); err != nil {
-		return internalError(err)
+		return channelPushInternalError(err)
 	}
 	supplierIDs := make([]int, 0, len(refs))
 	for _, ref := range refs {
@@ -120,7 +147,7 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 	}
 	active, err := model.ActiveChannelSuppliers(supplierIDs)
 	if err != nil {
-		return internalError(err)
+		return channelPushInternalError(err)
 	}
 	activeIDs := make([]int, 0, len(active))
 	for _, id := range supplierIDs {
@@ -128,14 +155,22 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 			activeIDs = append(activeIDs, id)
 		}
 	}
-	channels, err := model.ChannelPushSupplierChannels(activeIDs)
+	subAccounts, err := model.ChannelPushSupplierSubAccounts(activeIDs)
 	if err != nil {
-		return internalError(err)
+		return channelPushInternalError(err)
+	}
+	creatorIDs := slices.Clone(activeIDs)
+	for id := range subAccounts {
+		creatorIDs = append(creatorIDs, id)
+	}
+	channels, err := model.ChannelPushSupplierChannels(creatorIDs)
+	if err != nil {
+		return channelPushInternalError(err)
 	}
 	targets := make([]ChannelPushTargetChannel, 0, len(channels))
 	inTargets := make(map[int]bool, len(channels))
 	for _, channel := range channels {
-		targets = append(targets, ChannelPushTargetChannel{
+		target := ChannelPushTargetChannel{
 			ID:               channel.Id,
 			Name:             channel.Name,
 			Type:             channel.Type,
@@ -143,17 +178,28 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 			SupplierUsername: active[channel.CreatorUserId],
 			Status:           channel.Status,
 			Models:           channel.Models,
-		})
+		}
+		if subAccount, ok := subAccounts[channel.CreatorUserId]; ok {
+			target.SupplierUserID = subAccount.ParentUserID
+			target.SupplierUsername = active[subAccount.ParentUserID]
+			target.SubAccountUserID = subAccount.UserID
+			target.SubAccountUsername = subAccount.Username
+			target.SubAccountFrozen = subAccount.Frozen
+		}
+		targets = append(targets, target)
 		inTargets[channel.Id] = true
 	}
-	targetSnapshot, err := common.Marshal(targets)
+
+	client := NewChannelPushClient(site, options)
+	siteChannels, err := client.ListChannels(ctx)
 	if err != nil {
-		return internalError(err)
+		return channelPushListFailureMessage(err)
 	}
+	fetchedAt := common.GetTimestamp()
 
 	otherTaskIDs, err := model.ChannelPushOtherTaskChannelIDs(run.SiteId, run.TaskId)
 	if err != nil {
-		return internalError(err)
+		return channelPushInternalError(err)
 	}
 	markedIDs := []int{}
 	for _, remote := range siteChannels {
@@ -164,7 +210,7 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 	}
 	existingIDs, err := model.ExistingChannelIDs(markedIDs)
 	if err != nil {
-		return internalError(err)
+		return channelPushInternalError(err)
 	}
 
 	actions := PlanChannelPushActions(run.SiteId, siteChannels, targets, ChannelPushOwnership{
@@ -174,9 +220,28 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 	for i := range actions {
 		executeChannelPushAction(ctx, client, run, &actions[i])
 	}
+	if err := fillChannelPushRunResult(run, siteChannels, fetchedAt, targets, actions); err != nil {
+		return channelPushInternalError(err)
+	}
+	return nil
+}
+
+// fillChannelPushRunResult stores the three details of a run that executed its
+// actions, counts the actions by category, and sets the run's status. The site
+// snapshot is the site as listed at fetchedAt, before the actions. A normal
+// push and a sub-account synchronization share it.
+func fillChannelPushRunResult(run *model.ChannelPushRun, siteChannels []ChannelPushSiteChannel, fetchedAt int64, targets []ChannelPushTargetChannel, actions []ChannelPushAction) error {
+	siteSnapshot, err := common.Marshal(channelPushSiteSnapshot{FetchedAt: fetchedAt, Channels: siteChannels})
+	if err != nil {
+		return err
+	}
+	targetSnapshot, err := common.Marshal(targets)
+	if err != nil {
+		return err
+	}
 	actionsJSON, err := common.Marshal(actions)
 	if err != nil {
-		return internalError(err)
+		return err
 	}
 
 	run.SiteChannelCount = len(siteChannels)
@@ -219,10 +284,25 @@ func performChannelPushRun(ctx context.Context, run *model.ChannelPushRun, optio
 }
 
 // executeChannelPushAction calls the site for one pending action and records
-// its result on the action.
+// its result on the action. A channel of a sub-account is neither enabled nor
+// created once the sub-account's channels are frozen, even if they were not
+// when the action was planned.
 func executeChannelPushAction(ctx context.Context, client *ChannelPushClient, run *model.ChannelPushRun, action *ChannelPushAction) {
 	if action.Result != "pending" {
 		return
+	}
+	if action.SubAccountUserID > 0 && (action.Category == ChannelPushEnable || action.Category == ChannelPushCreate) {
+		frozen, err := model.SubAccountChannelsFrozen(action.SubAccountUserID)
+		if err != nil {
+			action.Result = "failed"
+			action.Error = channelPushInternalError(err)
+			return
+		}
+		if frozen {
+			action.Result = "skipped"
+			action.Error = common.NewMessage("The sub-account's channels are frozen")
+			return
+		}
 	}
 	var err error
 	switch action.Category {
@@ -255,7 +335,7 @@ func executeChannelPushAction(ctx context.Context, client *ChannelPushClient, ru
 		action.Error = remoteErr.Message()
 		return
 	}
-	action.Error = common.NewMessage("Internal error: {{detail}}", map[string]any{"detail": truncateText(err.Error(), channelPushMaxDetailLength)})
+	action.Error = channelPushInternalError(err)
 }
 
 // buildChannelPushCreateBody reads the local channel with its key and builds
@@ -300,7 +380,7 @@ func buildChannelPushCreateBody(run *model.ChannelPushRun, action *ChannelPushAc
 			if len(setting) > 0 {
 				encoded, err := common.Marshal(setting)
 				if err != nil {
-					return nil, common.NewMessage("Internal error: {{detail}}", map[string]any{"detail": truncateText(err.Error(), channelPushMaxDetailLength)})
+					return nil, channelPushInternalError(err)
 				}
 				channel["setting"] = string(encoded)
 			}

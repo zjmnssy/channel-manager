@@ -228,7 +228,19 @@ export function useUsersColumns(): ColumnDef<User>[] {
             return null
           }
 
-          return <span className='text-sm'>{t(roleConfig.labelKey)}</span>
+          return (
+            <div className='flex min-w-0 flex-col gap-1'>
+              <span className='text-sm'>{t(roleConfig.labelKey)}</span>
+              {roleValue === USER_ROLE.SUPPLIER_SUB_ACCOUNT &&
+                row.original.parent_username && (
+                  <span className='text-muted-foreground text-xs'>
+                    {t('Belongs to: {{username}}', {
+                      username: row.original.parent_username,
+                    })}
+                  </span>
+                )}
+            </div>
+          )
         },
         filterFn: (row, id, value) => {
           return value.includes(String(row.getValue(id)))

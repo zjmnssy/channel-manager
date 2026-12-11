@@ -1225,6 +1225,14 @@ func TestPayableBillProviderResolution(t *testing.T) {
 	require.NoError(t, db.Model(s1).Update("payable_discount", discount).Error)
 	ch1 := channelPushSeedChannel(t, db, s1, "pb-ch1", 1, "m", 1)
 	ch2 := channelPushSeedChannel(t, db, s2, "pb-ch2", 1, "m", 1)
+	// 子账号渠道：标记指向它们时，明细记下子账号；已软删除的子账号照样记。
+	subX := &model.User{Username: "pb-sub-x", Role: common.RoleSupplierSubAccountUser, Status: 1, AffCode: "pb-sub-x", ParentUserId: s1.Id}
+	require.NoError(t, db.Create(subX).Error)
+	subY := &model.User{Username: "pb-sub-y", Role: common.RoleSupplierSubAccountUser, Status: 1, AffCode: "pb-sub-y", ParentUserId: s1.Id}
+	require.NoError(t, db.Create(subY).Error)
+	chX := channelPushSeedChannel(t, db, subX, "pb-chx", 1, "m", 1)
+	chY := channelPushSeedChannel(t, db, subY, "pb-chy", 1, "m", 1)
+	require.NoError(t, db.Delete(subY).Error)
 
 	fake := newFakeChannelSite(t)
 	site := receivableSeedSite(t, db, "pb-provider", fake.server.URL, 1)
@@ -1240,16 +1248,24 @@ func TestPayableBillProviderResolution(t *testing.T) {
 			{ID: 5, Name: mark(site.Id, ch1.Id)},
 			{ID: 6, Name: "renamed"},
 			{ID: 7, Name: "plain"},
+			{ID: 8, Name: mark(site.Id, chX.Id)},
+			{ID: 9, Name: mark(site.Id, chX.Id)},
+			{ID: 10, Name: "gone"},
+			{ID: 11, Name: mark(site.Id, chY.Id)},
 		}
 	})
 	require.NoError(t, db.Create(&[]model.PayableProviderOverride{
 		{SiteId: site.Id, RemoteChannelId: 4, ProviderId: s2.Id},
 		{SiteId: site.Id, RemoteChannelId: 5, ProviderId: u3.Id},
+		{SiteId: site.Id, RemoteChannelId: 9, ProviderId: s2.Id},
 	}).Error)
-	// 上一账单日的明细：r6 提供商是 s1（继承）；r7 的提供商 id 已不是供应商，不继承
+	// 上一账单日的明细：r6 提供商是 s1（继承）；r7 的提供商 id 已不是供应商，不继承；
+	// r10 记的是子账号 X，名称标记丢失时两列一起沿用
 	require.NoError(t, db.Create(&[]model.PayableChannelUsage{
 		{TaskId: 900, PullSiteId: 900, BillDate: 20261121, SiteId: site.Id, RemoteChannelId: 6, ProviderId: s1.Id},
 		{TaskId: 900, PullSiteId: 900, BillDate: 20261121, SiteId: site.Id, RemoteChannelId: 7, ProviderId: u3.Id},
+		{TaskId: 900, PullSiteId: 900, BillDate: 20261121, SiteId: site.Id, RemoteChannelId: 10, ProviderId: s1.Id,
+			SubAccountUserId: subX.Id, SubAccountUsername: subX.Username},
 		// 更早的几天：r6 前一天是 s2，以最近一天（s1）为准；r7 更早一天是 s1，但最近一天的用户已不是供应商，不往更早找
 		{TaskId: 899, PullSiteId: 899, BillDate: 20261120, SiteId: site.Id, RemoteChannelId: 6, ProviderId: s2.Id},
 		{TaskId: 899, PullSiteId: 899, BillDate: 20261120, SiteId: site.Id, RemoteChannelId: 7, ProviderId: s1.Id},
@@ -1259,16 +1275,18 @@ func TestPayableBillProviderResolution(t *testing.T) {
 	assert.Equal(t, []int{1}, payableScan(fake, day1))
 
 	type resolved struct {
-		ProviderId int
-		Source     string
-		Discount   *float64
+		ProviderId     int
+		Source         string
+		Discount       *float64
+		SubAccountId   int
+		SubAccountName string
 	}
 	snapshot := func() map[int]resolved {
 		var rows []model.PayableChannelUsage
 		require.NoError(t, db.Where("bill_date = ?", 20261122).Find(&rows).Error)
 		got := make(map[int]resolved, len(rows))
 		for _, row := range rows {
-			got[row.RemoteChannelId] = resolved{row.ProviderId, row.ProviderSource, row.PayableDiscount}
+			got[row.RemoteChannelId] = resolved{row.ProviderId, row.ProviderSource, row.PayableDiscount, row.SubAccountUserId, row.SubAccountUsername}
 			if row.ProviderId > 0 {
 				assert.NotEmpty(t, row.ProviderName)
 			} else {
@@ -1278,14 +1296,36 @@ func TestPayableBillProviderResolution(t *testing.T) {
 		return got
 	}
 	assert.Equal(t, map[int]resolved{
-		1: {s1.Id, model.PayableProviderParsed, &discount},
-		2: {s2.Id, model.PayableProviderParsed, nil},
-		3: {0, model.PayableProviderUnknown, nil},
-		4: {s2.Id, model.PayableProviderManual, nil},
-		5: {s1.Id, model.PayableProviderParsed, &discount},
-		6: {s1.Id, model.PayableProviderInherited, &discount},
-		7: {0, model.PayableProviderUnknown, nil},
+		1:  {s1.Id, model.PayableProviderParsed, &discount, 0, ""},
+		2:  {s2.Id, model.PayableProviderParsed, nil, 0, ""},
+		3:  {0, model.PayableProviderUnknown, nil, 0, ""},
+		4:  {s2.Id, model.PayableProviderManual, nil, 0, ""},
+		5:  {s1.Id, model.PayableProviderParsed, &discount, 0, ""},
+		6:  {s1.Id, model.PayableProviderInherited, &discount, 0, ""},
+		7:  {0, model.PayableProviderUnknown, nil, 0, ""},
+		8:  {s1.Id, model.PayableProviderParsed, &discount, subX.Id, subX.Username},
+		9:  {s2.Id, model.PayableProviderManual, nil, subX.Id, subX.Username},
+		10: {s1.Id, model.PayableProviderInherited, &discount, subX.Id, subX.Username},
+		11: {s1.Id, model.PayableProviderParsed, &discount, subY.Id, subY.Username},
 	}, snapshot())
+
+	// 手动设置提供商只改提供商，子账号两列不变
+	var manualUsage model.PayableChannelUsage
+	require.NoError(t, db.Where("bill_date = ? AND remote_channel_id = ?", 20261122, 8).First(&manualUsage).Error)
+	_, after, err := model.SetPayableUsageProvider(manualUsage.Id, s2.Id, 1795363900)
+	require.NoError(t, err)
+	assert.Equal(t, s2.Id, after.ProviderId)
+	assert.Equal(t, model.PayableProviderManual, after.ProviderSource)
+	assert.Equal(t, subX.Id, after.SubAccountUserId)
+	assert.Equal(t, subX.Username, after.SubAccountUsername)
+
+	// 只靠站点级“全部渠道”规则确定的行不记子账号
+	ruleSite := receivableSeedSite(t, db, "pb-rule-all", "https://pb-rule-all.example.com", 1)
+	require.NoError(t, db.Create(&model.PayableProviderOverride{
+		SiteId: ruleSite.Id, RemoteChannelId: 0, ProviderId: s2.Id, RuleType: model.PayableRuleAll}).Error)
+	providers, err := model.ResolvePayableProviders(ruleSite.Id, 20261123, []model.PayableRemoteChannel{{ID: 20}})
+	require.NoError(t, err)
+	assert.Equal(t, model.PayableProvider{ID: s2.Id, Name: s2.Username, Source: model.PayableProviderRuleAll}, providers[20])
 
 	// 之后改折扣，已写入的快照不变
 	require.NoError(t, db.Model(s1).Update("payable_discount", 0.5).Error)
@@ -1293,7 +1333,7 @@ func TestPayableBillProviderResolution(t *testing.T) {
 
 	// 供应商被禁用仍然算供应商；改成普通用户后，手动指定、标记、历史都不再命中
 	require.NoError(t, db.Model(s2).Update("status", 2).Error)
-	providers, err := model.ResolvePayableProviders(site.Id, 20261123, []model.PayableRemoteChannel{{ID: 2, LocalChannelID: ch2.Id}, {ID: 4}})
+	providers, err = model.ResolvePayableProviders(site.Id, 20261123, []model.PayableRemoteChannel{{ID: 2, LocalChannelID: ch2.Id}, {ID: 4}})
 	require.NoError(t, err)
 	assert.Equal(t, s2.Id, providers[2].ID)
 	assert.Equal(t, s2.Id, providers[4].ID)
@@ -1302,6 +1342,12 @@ func TestPayableBillProviderResolution(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, model.PayableProvider{Source: model.PayableProviderUnknown}, providers[2])
 	assert.Equal(t, model.PayableProvider{Source: model.PayableProviderUnknown}, providers[4])
+
+	// 子账号的主账号不再是供应商：名称解析失败，但子账号仍记在这一行
+	require.NoError(t, db.Model(s1).Update("role", common.RoleCommonUser).Error)
+	providers, err = model.ResolvePayableProviders(site.Id, 20261123, []model.PayableRemoteChannel{{ID: 12, LocalChannelID: chX.Id}})
+	require.NoError(t, err)
+	assert.Equal(t, model.PayableProvider{Source: model.PayableProviderUnknown, SubAccountID: subX.Id, SubAccountName: subX.Username}, providers[12])
 }
 
 // 拉取时记下站点渠道当时的状态与分组；站点没返回 status 时记为 0（未知），分组超长时按字符截断。
@@ -1343,6 +1389,44 @@ func payablePtr[T any](value T) *T { return &value }
 func payableGet(t *testing.T, target string, params gin.Params, handler gin.HandlerFunc) *httptest.ResponseRecorder {
 	t.Helper()
 	return receivableRequest(t, http.MethodGet, target, nil, params, handler)
+}
+
+// payableGetAs 以指定用户的身份直接调用 GET 处理函数，用于渠道供应商自己的明细与导出。
+func payableGetAs(t *testing.T, user *model.User, target string, header http.Header, handler gin.HandlerFunc) *httptest.ResponseRecorder {
+	t.Helper()
+	response := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(response)
+	c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+	for name, values := range header {
+		for _, value := range values {
+			c.Request.Header.Add(name, value)
+		}
+	}
+	c.Set("id", user.Id)
+	c.Set("role", user.Role)
+	c.Set("username", user.Username)
+	handler(c)
+	return response
+}
+
+func payableSeedSubAccount(t *testing.T, db *gorm.DB, parent *model.User, username string) *model.User {
+	t.Helper()
+	user := &model.User{Username: username, Role: common.RoleSupplierSubAccountUser, Status: common.UserStatusEnabled,
+		ParentUserId: parent.Id, AffCode: username}
+	require.NoError(t, db.Create(user).Error)
+	return user
+}
+
+// payableSeedSubUsage 写入一行明细并记下它的子账号；sub 为 nil 时是提供商本人的行。
+func payableSeedSubUsage(t *testing.T, db *gorm.DB, pull *model.PayablePullSite, channelID, providerID int, sub *model.User,
+	delta int64, discount *float64) *model.PayableChannelUsage {
+	t.Helper()
+	usage := payableSeedUsage(t, db, pull, channelID, 0, payablePtr(delta), providerID, discount)
+	if sub != nil {
+		require.NoError(t, db.Model(usage).Updates(map[string]any{
+			"sub_account_user_id": sub.Id, "sub_account_username": sub.Username}).Error)
+	}
+	return usage
 }
 
 func payableSeedTask(t *testing.T, db *gorm.DB, billDate int, status string) *model.PayablePullTask {
@@ -1506,9 +1590,89 @@ func TestPayableUsageList(t *testing.T) {
 	assert.Equal(t, 4, total)
 	assert.Equal(t, []string{a1121c1}, keys(items))
 
+	// 子账号筛选：只有渠道供应商能带 sub_account_ids，每个值必须是本人名下（含已删除）的子账号 ID 或 0；
+	// 0 表示行不属于任何子账号。归属按生效子账号判断：记录的子账号的主账号仍是该行提供商才算。
+	providerP := channelPushSeedSupplier(t, db, "pu-p")
+	providerQ := channelPushSeedSupplier(t, db, "pu-q")
+	subX := payableSeedSubAccount(t, db, providerP, "pu-x")
+	subY := payableSeedSubAccount(t, db, providerP, "pu-y")
+	subZ := payableSeedSubAccount(t, db, providerQ, "pu-z")
+	siteC := receivableSeedSite(t, db, "pu-c", "https://pu-c.example.com", 1)
+	pullC := payableSeedPull(t, db, payableSeedTask(t, db, 20261124, model.PayableTaskSuccess), siteC.Id, model.PayablePullSuccess)
+	seedSubUsage := func(channelID, providerID int, sub *model.User) {
+		usage := payableSeedUsage(t, db, pullC, channelID, 500000, payablePtr(int64(500000)), providerID, payablePtr(0.8))
+		if sub != nil {
+			require.NoError(t, db.Model(usage).Updates(map[string]any{
+				"sub_account_user_id": sub.Id, "sub_account_username": sub.Username}).Error)
+		}
+	}
+	seedSubUsage(1, providerP.Id, nil)  // 本人
+	seedSubUsage(2, providerP.Id, subX) // 子账号 X
+	seedSubUsage(3, providerP.Id, subY) // 子账号 Y
+	seedSubUsage(4, providerQ.Id, subX) // 记 X，但提供商被手动设为 Q：X 不生效
+
+	listAs := func(query string) (int, []map[string]any) {
+		return receivableListOf(t, payableGetAs(t, providerP, "/api/payable_bill/usages?"+query, nil, GetPayableUsages))
+	}
+	channelsOf := func(items []map[string]any) []int {
+		channels := make([]int, len(items))
+		for i, item := range items {
+			channels[i] = int(item["remote_channel_id"].(float64))
+		}
+		return channels
+	}
+	const subDates = "start_date=20261124&end_date=20261124"
+	total, items = listAs(subDates + "&sub_account_ids=0")
+	require.Equal(t, 1, total)
+	assert.Equal(t, []int{1}, channelsOf(items))
+	assert.EqualValues(t, 0, items[0]["sub_account_user_id"])
+	assert.Equal(t, "", items[0]["sub_account_username"])
+	total, items = listAs(subDates + "&sub_account_ids=" + strconv.Itoa(subX.Id))
+	require.Equal(t, 1, total)
+	assert.Equal(t, []int{2}, channelsOf(items))
+	assert.EqualValues(t, subX.Id, items[0]["sub_account_user_id"])
+	assert.Equal(t, subX.Username, items[0]["sub_account_username"])
+	total, items = listAs(subDates + "&sub_account_ids=" + strconv.Itoa(subX.Id) + "," + strconv.Itoa(subY.Id))
+	require.Equal(t, 2, total)
+	assert.Equal(t, []int{2, 3}, channelsOf(items))
+	total, items = listAs(subDates + "&sub_account_ids=0," + strconv.Itoa(subX.Id))
+	require.Equal(t, 2, total)
+	assert.Equal(t, []int{1, 2}, channelsOf(items))
+	// 别的供应商的子账号、负数、含空项都算非法
+	for _, query := range []string{subDates + "&sub_account_ids=" + strconv.Itoa(subZ.Id), subDates + "&sub_account_ids=-1",
+		subDates + "&sub_account_ids=" + strconv.Itoa(subX.Id) + ","} {
+		reply := receivableReplyOf(t, payableGetAs(t, providerP, "/api/payable_bill/usages?"+query, nil, GetPayableUsages))
+		assert.False(t, reply.Success, query)
+	}
+	// 不带子账号筛选时提供商看到自己的三行，子账号两列按生效值给出
+	total, items = listAs(subDates)
+	require.Equal(t, 3, total)
+	assert.Equal(t, []int{1, 2, 3}, channelsOf(items))
+	assert.EqualValues(t, 0, items[0]["sub_account_user_id"])
+	assert.Equal(t, "", items[0]["sub_account_username"])
+	assert.EqualValues(t, subX.Id, items[1]["sub_account_user_id"])
+	assert.Equal(t, subX.Username, items[1]["sub_account_username"])
+	// 超管不按子账号筛选：记 X 但提供商是 Q 的行不生效，两列为 0 与空串
+	_, items = list("start_date=20261124&end_date=20261124&provider_ids=" + strconv.Itoa(providerQ.Id))
+	require.Len(t, items, 1)
+	assert.EqualValues(t, 0, items[0]["sub_account_user_id"])
+	assert.Equal(t, "", items[0]["sub_account_username"])
+	_, items = list("start_date=20261124&end_date=20261124&provider_ids=" + strconv.Itoa(providerP.Id))
+	require.Len(t, items, 3)
+	assert.EqualValues(t, subX.Id, items[1]["sub_account_user_id"])
+	assert.Equal(t, subX.Username, items[1]["sub_account_username"])
+	// 已删除的子账号仍是本人名下（筛选合法），它的行仍归属它、用户名保留快照
+	require.NoError(t, db.Delete(subY).Error)
+	total, items = listAs(subDates + "&sub_account_ids=" + strconv.Itoa(subY.Id))
+	require.Equal(t, 1, total)
+	assert.Equal(t, []int{3}, channelsOf(items))
+	assert.EqualValues(t, subY.Id, items[0]["sub_account_user_id"])
+	assert.Equal(t, subY.Username, items[0]["sub_account_username"])
+
 	for _, query := range []string{
 		"", "start_date=20261123&end_date=20261121", "start_date=2026&end_date=20261123", "start_date=20261121&end_date=20261123&provider_ids=-1",
 		"start_date=20261121&end_date=20261123&provider_ids=a", "start_date=20261121&end_date=20261123&site_ids=0",
+		"start_date=20261123&end_date=20261123&sub_account_ids=0",
 	} {
 		reply := receivableReplyOf(t, payableGet(t, "/api/payable_bill/usages?"+query, nil, GetPayableUsages))
 		assert.False(t, reply.Success, query)
@@ -1742,6 +1906,248 @@ func TestPayableProviderBills(t *testing.T) {
 
 	reply := receivableReplyOf(t, payableGet(t, "/api/payable_bill/providers?start_date=x&end_date=20261122", nil, GetPayableProviderBills))
 	assert.False(t, reply.Success)
+}
+
+// 提供商子账号看自己的明细与账单：明细只有归属本人（且生效）的行，不含站点与提供商的字段；
+// 账单只有账单日期与金额(折前)，金额是本人计入账单的行之和。三个筛选参数对子账号都不合法。
+func TestPayableSubAccountSelfViews(t *testing.T) {
+	db := setupPayableSettlementTest(t)
+	providerP := channelPushSeedSupplier(t, db, "ss-p")
+	subX := payableSeedSubAccount(t, db, providerP, "ss-x")
+	subY := payableSeedSubAccount(t, db, providerP, "ss-y")
+	siteA := receivableSeedSite(t, db, "ss-a", "https://ss-a.example.com", 1)
+	siteB := receivableSeedSite(t, db, "ss-b", "https://ss-b.example.com", 1)
+	siteC := receivableSeedSite(t, db, "ss-c", "https://ss-c.example.com", 1)
+	task := payableSeedTask(t, db, 20261122, model.PayableTaskPartialFailed)
+	pullA := payableSeedPull(t, db, task, siteA.Id, model.PayablePullSuccess)
+	pullB := payableSeedPull(t, db, task, siteB.Id, model.PayablePullFailed)
+	pullC := payableSeedPull(t, db, task, siteC.Id, model.PayablePullSuccess)
+	d08 := payablePtr(0.8)
+	payableSeedSubUsage(t, db, pullA, 1, providerP.Id, nil, 500000, d08)  // 本人，不在子账号视图
+	payableSeedSubUsage(t, db, pullA, 2, providerP.Id, subX, 500000, d08) // X 的计入行
+	payableSeedSubUsage(t, db, pullA, 3, providerP.Id, subY, 900000, d08) // Y 的
+	payableSeedSubUsage(t, db, pullB, 1, providerP.Id, subX, 700000, d08) // 拉取未完成：出现，counted=false
+	payableSeedSubUsage(t, db, pullC, 1, providerP.Id, subX, 300000, d08) // 站点天按使用明细结算：不出现
+	require.NoError(t, db.Create(&model.ReceivableBill{SiteId: siteC.Id, BillDate: 20261122, Quota: 300000,
+		QuotaPerUnit: 500000, Status: model.ReceivableBillStatusSuccess}).Error)
+	require.NoError(t, db.Create(&model.PayableUsageSettlement{SiteId: siteC.Id, BillDate: 20261122,
+		ProviderId: providerP.Id, ProviderName: providerP.Username, Quota: 300000, QuotaPerUnit: 500000}).Error)
+
+	response := payableGetAs(t, subX, "/api/payable_bill/usages?start_date=20261122&end_date=20261122", nil, GetPayableUsages)
+	total, items := receivableListOf(t, response)
+	require.Equal(t, 2, total)
+	require.Len(t, items, 2)
+	assert.Equal(t, []any{float64(2), float64(1)}, []any{items[0]["remote_channel_id"], items[1]["remote_channel_id"]})
+	assert.Equal(t, []any{true, false}, []any{items[0]["counted"], items[1]["counted"]})
+	for _, key := range []string{"payable_discount", "provider_id", "provider_name", "provider_source", "manual",
+		"site_id", "site_name", "sub_account_user_id", "sub_account_username"} {
+		assert.NotContains(t, response.Body.String(), `"`+key+`"`)
+	}
+
+	for _, query := range []string{"&site_ids=" + strconv.Itoa(siteA.Id), "&provider_ids=" + strconv.Itoa(providerP.Id),
+		"&sub_account_ids=" + strconv.Itoa(subX.Id)} {
+		reply := receivableReplyOf(t, payableGetAs(t, subX, "/api/payable_bill/usages?start_date=20261122&end_date=20261122"+query, nil, GetPayableUsages))
+		assert.False(t, reply.Success, query)
+		assert.Equal(t, "Invalid parameters", reply.MessageKey, query)
+	}
+
+	response = payableGetAs(t, subX, "/api/payable_bill/providers?start_date=20261122&end_date=20261122", nil, GetPayableProviderBills)
+	total, items = receivableListOf(t, response)
+	require.Equal(t, 1, total)
+	require.Len(t, items, 1)
+	require.Len(t, items[0], 2) // 只有账单日期与金额(折前)
+	assert.EqualValues(t, 20261122, items[0]["bill_date"])
+	assert.Equal(t, "1.000000", items[0]["amount"]) // 只有 X 的计入行：未完成拉取与使用明细结算的站点天不计
+	reply := receivableReplyOf(t, payableGetAs(t, subX, "/api/payable_bill/providers?start_date=20261122&end_date=20261122&sub_account_ids="+strconv.Itoa(subX.Id), nil, GetPayableProviderBills))
+	assert.False(t, reply.Success)
+}
+
+// 提供商的子账号明细：只含生效子账号的行（不含本人的行），参数不收 0、只能选名下子账号（含已删除）；
+// 拉取未完成的行出现且 counted=false，按使用明细结算的站点天的行不出现。
+func TestPayableSubAccountUsages(t *testing.T) {
+	db := setupPayableSettlementTest(t)
+	providerP := channelPushSeedSupplier(t, db, "su-p")
+	providerQ := channelPushSeedSupplier(t, db, "su-q")
+	subX := payableSeedSubAccount(t, db, providerP, "su-x")
+	subY := payableSeedSubAccount(t, db, providerP, "su-y")
+	subZ := payableSeedSubAccount(t, db, providerQ, "su-z")
+	siteA := receivableSeedSite(t, db, "su-a", "https://su-a.example.com", 1)
+	siteB := receivableSeedSite(t, db, "su-b", "https://su-b.example.com", 1)
+	siteC := receivableSeedSite(t, db, "su-c", "https://su-c.example.com", 1)
+	task := payableSeedTask(t, db, 20261122, model.PayableTaskPartialFailed)
+	pullA := payableSeedPull(t, db, task, siteA.Id, model.PayablePullSuccess)
+	pullB := payableSeedPull(t, db, task, siteB.Id, model.PayablePullFailed)
+	pullC := payableSeedPull(t, db, task, siteC.Id, model.PayablePullSuccess)
+	d08 := payablePtr(0.8)
+	self := payableSeedSubUsage(t, db, pullA, 1, providerP.Id, nil, 500000, d08)           // 本人
+	rowX := payableSeedSubUsage(t, db, pullA, 2, providerP.Id, subX, 500000, d08)          // X
+	rowY := payableSeedSubUsage(t, db, pullA, 3, providerP.Id, subY, 600000, d08)          // Y
+	payableSeedSubUsage(t, db, pullA, 4, providerQ.Id, subX, 700000, d08)                  // 记 X 但提供商是 Q：X 不生效
+	rowIncomplete := payableSeedSubUsage(t, db, pullB, 1, providerP.Id, subX, 800000, d08) // 拉取未完成
+	payableSeedSubUsage(t, db, pullC, 1, providerP.Id, subY, 900000, d08)                  // 使用明细结算的站点天
+	require.NoError(t, db.Create(&model.ReceivableBill{SiteId: siteC.Id, BillDate: 20261122, Quota: 900000,
+		QuotaPerUnit: 500000, Status: model.ReceivableBillStatusSuccess}).Error)
+	require.NoError(t, db.Create(&model.PayableUsageSettlement{SiteId: siteC.Id, BillDate: 20261122,
+		ProviderId: providerP.Id, ProviderName: providerP.Username, Quota: 900000, QuotaPerUnit: 500000}).Error)
+
+	list := func(query string) (int, []map[string]any) {
+		return receivableListOf(t, payableGetAs(t, providerP,
+			"/api/payable_bill/sub_account_usages?start_date=20261122&end_date=20261122"+query, nil, GetPayableSubAccountUsages))
+	}
+	idsOf := func(items []map[string]any) []int {
+		ids := make([]int, len(items))
+		for i, item := range items {
+			ids[i] = int(item["id"].(float64))
+		}
+		return ids
+	}
+	total, items := list("")
+	require.Equal(t, 3, total)
+	assert.Equal(t, []int{rowX.Id, rowY.Id, rowIncomplete.Id}, idsOf(items))
+	names := make([]string, len(items))
+	counted := make([]bool, len(items))
+	for i, item := range items {
+		names[i] = item["sub_account_username"].(string)
+		counted[i] = item["counted"].(bool)
+	}
+	assert.Equal(t, []string{subX.Username, subY.Username, subX.Username}, names)
+	assert.Equal(t, []bool{true, true, false}, counted)
+	assert.NotContains(t, idsOf(items), self.Id)
+
+	total, items = list("&sub_account_ids=" + strconv.Itoa(subX.Id))
+	require.Equal(t, 2, total)
+	assert.Equal(t, []int{rowX.Id, rowIncomplete.Id}, idsOf(items))
+	total, _ = list("&sub_account_ids=" + strconv.Itoa(subX.Id) + "," + strconv.Itoa(subY.Id))
+	assert.Equal(t, 3, total)
+	// 已删除的子账号仍是本人名下：可以筛选，行仍归属它、用户名保留快照
+	require.NoError(t, db.Delete(subY).Error)
+	total, items = list("&sub_account_ids=" + strconv.Itoa(subY.Id))
+	require.Equal(t, 1, total)
+	assert.Equal(t, rowY.Id, idsOf(items)[0])
+	assert.Equal(t, subY.Username, items[0]["sub_account_username"])
+	for _, query := range []string{"&sub_account_ids=0", "&sub_account_ids=" + strconv.Itoa(subZ.Id)} {
+		reply := receivableReplyOf(t, payableGetAs(t, providerP,
+			"/api/payable_bill/sub_account_usages?start_date=20261122&end_date=20261122"+query, nil, GetPayableSubAccountUsages))
+		assert.False(t, reply.Success, query)
+		assert.Equal(t, "Invalid parameters", reply.MessageKey, query)
+	}
+}
+
+// 提供商的子账号账单：按账单日期 × 生效子账号汇总渠道明细结算的完整拉取行，折扣的“多个”“未设置”与应付金额
+// 与提供商账单的渠道明细结算部分相同；按日期倒序、用户名升序排列，分页在汇总后做；
+// 与提供商账单对账：某天渠道明细结算的金额 = 该天子账号账单金额之和 + 本人计入行金额。
+func TestPayableSubAccountBills(t *testing.T) {
+	db := setupPayableBillTest(t)
+	providerP := channelPushSeedSupplier(t, db, "sb-p")
+	providerQ := channelPushSeedSupplier(t, db, "sb-q")
+	subX := payableSeedSubAccount(t, db, providerP, "sb-x")
+	subY := payableSeedSubAccount(t, db, providerP, "sb-y")
+	subZ := payableSeedSubAccount(t, db, providerQ, "sb-z")
+	siteA := receivableSeedSite(t, db, "sb-a", "https://sb-a.example.com", 1)
+	siteB := receivableSeedSite(t, db, "sb-b", "https://sb-b.example.com", 1)
+	task1 := payableSeedTask(t, db, 20261122, model.PayableTaskSuccess)
+	task2 := payableSeedTask(t, db, 20261123, model.PayableTaskSuccess)
+	pull1 := payableSeedPull(t, db, task1, siteA.Id, model.PayablePullSuccess)
+	pull1b := payableSeedPull(t, db, task1, siteB.Id, model.PayablePullFailed)
+	pull2 := payableSeedPull(t, db, task2, siteA.Id, model.PayablePullSuccess)
+	d05, d08, d09, d10 := payablePtr(0.5), payablePtr(0.8), payablePtr(0.9), payablePtr(1.0)
+	half := int64(500000)
+	// 11-22：X 两种折扣（多个），Y 缺折扣，本人一行只进提供商账单；另有记 X 但提供商是 Q 的行与未完成拉取的行，都不计。
+	payableSeedSubUsage(t, db, pull1, 1, providerP.Id, subX, half, d08)
+	payableSeedSubUsage(t, db, pull1, 2, providerP.Id, subX, half, d09)
+	payableSeedSubUsage(t, db, pull1, 3, providerP.Id, subY, half, nil)
+	payableSeedSubUsage(t, db, pull1, 4, providerP.Id, nil, half, d08)
+	payableSeedSubUsage(t, db, pull1, 5, providerQ.Id, subX, 999999, d08)
+	payableSeedSubUsage(t, db, pull1b, 1, providerP.Id, subX, 700000, d08)
+	// 11-23：X 折扣 1.0，Y 折扣 0.5。
+	payableSeedSubUsage(t, db, pull2, 1, providerP.Id, subX, 1000000, d10)
+	payableSeedSubUsage(t, db, pull2, 2, providerP.Id, subY, half, d05)
+
+	list := func(query string) (int, []map[string]any) {
+		return receivableListOf(t, payableGetAs(t, providerP,
+			"/api/payable_bill/sub_account_bills?start_date=20261122&end_date=20261123"+query, nil, GetPayableSubAccountBills))
+	}
+	total, items := list("")
+	require.Equal(t, 4, total)
+	type billRow struct {
+		date, userID   int
+		name, amount   string
+		discount       any
+		mixed, missing bool
+		payable        any
+	}
+	got := make([]billRow, len(items))
+	for i, item := range items {
+		got[i] = billRow{
+			date: int(item["bill_date"].(float64)), userID: int(item["sub_account_user_id"].(float64)),
+			name: item["sub_account_username"].(string), amount: item["amount"].(string),
+			discount: item["discount"], mixed: item["discount_mixed"].(bool), missing: item["discount_missing"].(bool),
+			payable: item["payable_amount"],
+		}
+	}
+	assert.Equal(t, []billRow{
+		{20261123, subX.Id, subX.Username, "2.000000", 1.0, false, false, "2.000000"},
+		{20261123, subY.Id, subY.Username, "1.000000", 0.5, false, false, "0.500000"},
+		{20261122, subX.Id, subX.Username, "2.000000", nil, true, false, "1.700000"},
+		{20261122, subY.Id, subY.Username, "1.000000", nil, false, true, nil},
+	}, got)
+	// 先汇总再分页
+	total, items = list("&p=2&page_size=1")
+	require.Equal(t, 4, total)
+	require.Len(t, items, 1)
+	assert.EqualValues(t, 20261123, items[0]["bill_date"])
+	assert.Equal(t, subY.Username, items[0]["sub_account_username"])
+
+	total, items = list("&sub_account_ids=" + strconv.Itoa(subX.Id))
+	require.Equal(t, 2, total)
+	for _, item := range items {
+		assert.EqualValues(t, subX.Id, item["sub_account_user_id"])
+	}
+	for _, query := range []string{"&sub_account_ids=0", "&sub_account_ids=" + strconv.Itoa(subZ.Id)} {
+		reply := receivableReplyOf(t, payableGetAs(t, providerP,
+			"/api/payable_bill/sub_account_bills?start_date=20261122&end_date=20261123"+query, nil, GetPayableSubAccountBills))
+		assert.False(t, reply.Success, query)
+		assert.Equal(t, "Invalid parameters", reply.MessageKey, query)
+	}
+
+	// 对账：提供商账单每天渠道明细结算的金额 = 当日子账号账单金额之和 + 本人计入行金额。
+	providerTotal, providerItems := receivableListOf(t, payableGetAs(t, providerP,
+		"/api/payable_bill/providers?start_date=20261122&end_date=20261123", nil, GetPayableProviderBills))
+	require.Equal(t, 2, providerTotal)
+	providerAmountByDate := map[int]string{}
+	for _, item := range providerItems {
+		providerAmountByDate[int(item["bill_date"].(float64))] = item["amount"].(string)
+	}
+	assert.Equal(t, "4.000000", providerAmountByDate[20261122]) // X 2 + Y 1 + 本人 1
+	assert.Equal(t, "3.000000", providerAmountByDate[20261123]) // X 2 + Y 1
+	total, items = list("")
+	require.Equal(t, 4, total)
+	subSumByDate := map[int]float64{}
+	for _, item := range items {
+		value, err := strconv.ParseFloat(item["amount"].(string), 64)
+		require.NoError(t, err)
+		subSumByDate[int(item["bill_date"].(float64))] += value
+	}
+	assert.Equal(t, 3.0, subSumByDate[20261122])
+	assert.Equal(t, 3.0, subSumByDate[20261123])
+	selfAmountByDate := map[int]float64{20261122: 1.0, 20261123: 0}
+	for date, providerAmount := range providerAmountByDate {
+		value, err := strconv.ParseFloat(providerAmount, 64)
+		require.NoError(t, err)
+		assert.Equal(t, value, subSumByDate[date]+selfAmountByDate[date], date)
+	}
+
+	// 既有的提供商账单与账单导出不接受 sub_account_ids。
+	for _, path := range []string{"/api/payable_bill/providers", "/api/payable_bill/providers/export"} {
+		handler := GetPayableProviderBills
+		if strings.HasSuffix(path, "/export") {
+			handler = ExportPayableProviderBills
+		}
+		reply := receivableReplyOf(t, payableGetAs(t, providerP,
+			path+"?start_date=20261122&end_date=20261123&sub_account_ids="+strconv.Itoa(subX.Id), nil, handler))
+		assert.False(t, reply.Success, path)
+		assert.Equal(t, "Invalid parameters", reply.MessageKey, path)
+	}
 }
 
 func TestPayableOptions(t *testing.T) {
@@ -2006,11 +2412,12 @@ func TestPayableBillExport(t *testing.T) {
 	payableSeedUsage(t, db, pull, 8, 0, half, 10, nil)
 	payableSeedUsage(t, db, pull, 10, 0, half, 10, payablePtr(0.9))
 
-	export := func(handler gin.HandlerFunc, path, query, language, filename string) (*excelize.File, [][]string) {
+	rootUser := &model.User{Id: 1, Username: "root", Role: common.RoleRootUser}
+	exportAs := func(user *model.User, handler gin.HandlerFunc, path, query, language, filename string) (*excelize.File, [][]string) {
 		t.Helper()
 		header := http.Header{}
 		header.Set("Accept-Language", language)
-		response := receivableRequest(t, http.MethodGet, path+"?"+query, header, nil, handler)
+		response := payableGetAs(t, user, path+"?"+query, header, handler)
 		require.Equal(t, http.StatusOK, response.Code)
 		assert.Equal(t, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", response.Header().Get("Content-Type"))
 		assert.Equal(t, `attachment; filename="`+filename+`"`, response.Header().Get("Content-Disposition"))
@@ -2021,11 +2428,16 @@ func TestPayableBillExport(t *testing.T) {
 		require.NoError(t, err)
 		return file, rows
 	}
+	export := func(handler gin.HandlerFunc, path, query, language, filename string) (*excelize.File, [][]string) {
+		t.Helper()
+		return exportAs(rootUser, handler, path, query, language, filename)
+	}
 
 	file, rows := export(ExportPayableUsages, "/api/payable_bill/usages/export", "start_date=20261121&end_date=20261122&site_ids="+strconv.Itoa(site.Id)+"&provider_ids=7,0", "zh-CN", "payable-channel-usages.xlsx")
 	assert.Equal(t, []string{"任务ID", "账单日期", "站点ID", "站点名称", "平台渠道ID", "平台渠道名称", "第三方站点渠道ID",
 		"第三方站点渠道名称", "第三方站点渠道状态", "第三方站点渠道状态类型", "第三方站点渠道分组", "当日金额(折前)($)", "累计金额($)",
-		"增量说明", "提供商", "提供商来源", "同步时间", "计入账单"}, rows[0])
+		"增量说明", "提供商", "子账号", "提供商来源", "同步时间", "计入账单"}, rows[0])
+	require.Len(t, rows[0], 19)
 	require.Len(t, rows, 4)
 	byChannel := map[string][]string{}
 	for _, row := range rows[1:] {
@@ -2035,19 +2447,20 @@ func TestPayableBillExport(t *testing.T) {
 	require.NotNil(t, firstRow)
 	// 不导出站点URL：这一行的 site_base_url 有值，导出里也不出现。渠道名没有推送标记、站点渠道状态与分组没有记录，这几格留空
 	assert.Equal(t, []string{strconv.Itoa(task.Id), "2026-11-22", strconv.Itoa(site.Id), site.Name, "", "", "1", "first", "", "", "", "", "2",
-		"首次同步，无基线", "p7", "手动", "2026-11-23 01:00:05", "是"}, firstRow)
+		"首次同步，无基线", "p7", "", "手动", "2026-11-23 01:00:05", "是"}, firstRow)
 	for _, row := range rows[1:] {
 		if row[7] == "first" {
 			continue
 		}
 		if row[0] == strconv.Itoa(oldTask.Id) {
-			assert.Equal(t, "否", row[17])
+			assert.Equal(t, "否", row[18])
 			continue
 		}
 		assert.Equal(t, "0.12", row[11])
 		assert.Equal(t, "", row[13])
 		assert.Equal(t, "未知提供商", row[14])
-		assert.Equal(t, "未知", row[15])
+		assert.Equal(t, "", row[15])
+		assert.Equal(t, "未知", row[16])
 	}
 	sheet := file.GetSheetName(0)
 	for _, cell := range []string{"M2", "L3"} {
@@ -2094,12 +2507,167 @@ func TestPayableBillExport(t *testing.T) {
 	}
 	_, rows = export(ExportPayableUsages, "/api/payable_bill/usages/export", "start_date=20261122&end_date=20261122&provider_ids=11", "en", "payable-channel-usages.xlsx")
 	require.Len(t, rows, 3)
-	assert.Equal(t, "Provider Source", rows[0][15])
+	assert.Equal(t, "Provider Source", rows[0][16])
 	for _, row := range rows[1:] {
-		assert.Equal(t, "Rule", row[15], row[7])
+		assert.Equal(t, "Rule", row[16], row[7])
 	}
 
-	for _, handler := range []gin.HandlerFunc{ExportPayableUsages, ExportPayableProviderBills} {
+	// 子账号列：提供商 P 的本人、X、Y 三行，外加记 X 但提供商是 Q 的一行（不生效）。
+	providerP := channelPushSeedSupplier(t, db, "px-p")
+	providerQ := channelPushSeedSupplier(t, db, "px-q")
+	subX := payableSeedSubAccount(t, db, providerP, "px-x")
+	subY := payableSeedSubAccount(t, db, providerP, "px-y")
+	siteB := receivableSeedSite(t, db, "px-b", "https://px-b.example.com", 1)
+	pullB := payableSeedPull(t, db, payableSeedTask(t, db, 20261123, model.PayableTaskSuccess), siteB.Id, model.PayablePullSuccess)
+	seedSub := func(channelID, providerID int, sub *model.User) {
+		usage := payableSeedUsage(t, db, pullB, channelID, 2000000, payablePtr(int64(600000)), providerID, d08)
+		if sub != nil {
+			require.NoError(t, db.Model(usage).Updates(map[string]any{
+				"sub_account_user_id": sub.Id, "sub_account_username": sub.Username}).Error)
+		}
+	}
+	seedSub(1, providerP.Id, nil)
+	seedSub(2, providerP.Id, subX)
+	seedSub(3, providerP.Id, subY)
+	seedSub(4, providerQ.Id, subX)
+
+	file, rows = export(ExportPayableUsages, "/api/payable_bill/usages/export", "start_date=20261123&end_date=20261123&provider_ids="+
+		strconv.Itoa(providerP.Id)+","+strconv.Itoa(providerQ.Id), "zh-CN", "payable-channel-usages.xlsx")
+	require.Len(t, rows, 5)
+	require.Len(t, rows[0], 19)
+	subRows := map[string][]string{}
+	for _, row := range rows[1:] {
+		subRows[row[6]] = row
+	}
+	require.Len(t, subRows, 4)
+	assert.Equal(t, subX.Username, subRows["2"][15])
+	assert.Equal(t, subY.Username, subRows["3"][15])
+	assert.Equal(t, "", subRows["1"][15])
+	assert.Equal(t, "", subRows["4"][15]) // 记 X 但提供商是 Q：X 不生效，留空
+	// 第 12、13 列是金额：数字单元格，六位小数格式
+	sheet = file.GetSheetName(0)
+	amountType, err := file.GetCellType(sheet, "L3")
+	require.NoError(t, err)
+	require.NotEqual(t, excelize.CellTypeSharedString, amountType)
+	for _, cell := range []string{"L3", "M3"} {
+		styleID, err := file.GetCellStyle(sheet, cell)
+		require.NoError(t, err)
+		style, err := file.GetStyle(styleID)
+		require.NoError(t, err)
+		require.NotNil(t, style.CustomNumFmt, cell)
+		assert.Equal(t, "0.000000", *style.CustomNumFmt)
+	}
+
+	// 提供商导出：去掉站点ID、站点名称后 17 列，第 14 列是子账号，金额列 10、11；行数与列表一致
+	file, rows = exportAs(providerP, ExportPayableUsages, "/api/payable_bill/usages/export",
+		"start_date=20261123&end_date=20261123&sub_account_ids="+strconv.Itoa(subX.Id)+","+strconv.Itoa(subY.Id), "zh-CN", "payable-channel-usages.xlsx")
+	assert.Equal(t, []string{"任务ID", "账单日期", "平台渠道ID", "平台渠道名称", "第三方站点渠道ID", "第三方站点渠道名称", "第三方站点渠道状态",
+		"第三方站点渠道状态类型", "第三方站点渠道分组", "当日金额(折前)($)", "累计金额($)", "增量说明", "提供商", "子账号", "提供商来源", "同步时间", "计入账单"}, rows[0])
+	require.Len(t, rows, 3)
+	assert.Equal(t, []string{"2", subX.Username}, []string{rows[1][4], rows[1][13]})
+	assert.Equal(t, []string{"3", subY.Username}, []string{rows[2][4], rows[2][13]})
+	total, items := receivableListOf(t, payableGetAs(t, providerP, "/api/payable_bill/usages?start_date=20261123&end_date=20261123&sub_account_ids="+
+		strconv.Itoa(subX.Id)+","+strconv.Itoa(subY.Id), nil, GetPayableUsages))
+	assert.Equal(t, 2, total)
+	assert.Len(t, items, len(rows)-1)
+	sheet = file.GetSheetName(0)
+	for _, cell := range []string{"J2", "K2"} {
+		styleID, err := file.GetCellStyle(sheet, cell)
+		require.NoError(t, err)
+		style, err := file.GetStyle(styleID)
+		require.NoError(t, err)
+		require.NotNil(t, style.CustomNumFmt, cell)
+		assert.Equal(t, "0.000000", *style.CustomNumFmt)
+	}
+
+	// 子账号明细导出（提供商）：17 列，与提供商明细导出相同（含提供商与子账号），金额列 10、11
+	file, rows = exportAs(providerP, ExportPayableSubAccountUsages, "/api/payable_bill/sub_account_usages/export",
+		"start_date=20261123&end_date=20261123", "zh-CN", "payable-sub-account-usages.xlsx")
+	assert.Equal(t, []string{"任务ID", "账单日期", "平台渠道ID", "平台渠道名称", "第三方站点渠道ID", "第三方站点渠道名称", "第三方站点渠道状态",
+		"第三方站点渠道状态类型", "第三方站点渠道分组", "当日金额(折前)($)", "累计金额($)", "增量说明", "提供商", "子账号", "提供商来源", "同步时间", "计入账单"}, rows[0])
+	require.Len(t, rows, 3) // 只有生效子账号的两行：本人的行与记 X 但提供商是 Q 的行都不在
+	assert.Equal(t, []string{"2", subX.Username}, []string{rows[1][4], rows[1][13]})
+	assert.Equal(t, []string{"3", subY.Username}, []string{rows[2][4], rows[2][13]})
+	sheet = file.GetSheetName(0)
+	for _, cell := range []string{"J2", "K2"} {
+		styleID, err := file.GetCellStyle(sheet, cell)
+		require.NoError(t, err)
+		style, err := file.GetStyle(styleID)
+		require.NoError(t, err)
+		require.NotNil(t, style.CustomNumFmt, cell)
+		assert.Equal(t, "0.000000", *style.CustomNumFmt)
+	}
+
+	// 子账号账单导出（提供商）：6 列，金额列 3、5
+	file, rows = exportAs(providerP, ExportPayableSubAccountBills, "/api/payable_bill/sub_account_bills/export",
+		"start_date=20261123&end_date=20261123", "zh-CN", "payable-sub-account-bills.xlsx")
+	assert.Equal(t, []string{"账单日期", "子账号", "金额(折前)($)", "折扣(应付)", "应付金额($)", "备注"}, rows[0])
+	require.Len(t, rows, 3)
+	subBillRows := map[string][]string{}
+	for _, row := range rows[1:] {
+		subBillRows[row[1]] = row
+	}
+	// 没有备注时 GetRows 去掉行尾的空格
+	assert.Equal(t, []string{"2026-11-23", subX.Username, "1.2", "0.8", "0.96"}, subBillRows[subX.Username])
+	assert.Equal(t, []string{"2026-11-23", subY.Username, "1.2", "0.8", "0.96"}, subBillRows[subY.Username])
+	sheet = file.GetSheetName(0)
+	for _, cell := range []string{"C2", "E2"} {
+		styleID, err := file.GetCellStyle(sheet, cell)
+		require.NoError(t, err)
+		style, err := file.GetStyle(styleID)
+		require.NoError(t, err)
+		require.NotNil(t, style.CustomNumFmt, cell)
+		assert.Equal(t, "0.000000", *style.CustomNumFmt)
+	}
+	// 折扣与备注与提供商账单同一规则：11-24 的 X 有 0.8、0.9 与未设置折扣各一行，先判“多个”，应付金额只计有折扣的行；
+	// Y 只有未设置折扣的行，没有应付金额。两者都有未设置折扣的行，备注说明应付金额不完整。
+	pullB24 := payableSeedPull(t, db, payableSeedTask(t, db, 20261124, model.PayableTaskSuccess), siteB.Id, model.PayablePullSuccess)
+	payableSeedSubUsage(t, db, pullB24, 1, providerP.Id, subX, 500000, d08)
+	payableSeedSubUsage(t, db, pullB24, 2, providerP.Id, subX, 500000, payablePtr(0.9))
+	payableSeedSubUsage(t, db, pullB24, 3, providerP.Id, subX, 500000, nil)
+	payableSeedSubUsage(t, db, pullB24, 4, providerP.Id, subY, 500000, nil)
+	_, rows = exportAs(providerP, ExportPayableSubAccountBills, "/api/payable_bill/sub_account_bills/export",
+		"start_date=20261124&end_date=20261124", "zh-CN", "payable-sub-account-bills.xlsx")
+	const incompleteNote = "部分行未设置折扣，未计入应付金额"
+	assert.Equal(t, [][]string{
+		{"账单日期", "子账号", "金额(折前)($)", "折扣(应付)", "应付金额($)", "备注"},
+		{"2026-11-24", subX.Username, "3", "多个", "1.7", incompleteNote},
+		{"2026-11-24", subY.Username, "1", "未设置", "", incompleteNote},
+	}, rows)
+
+	// 子账号本人明细导出：14 列，去掉站点两列、提供商、子账号与提供商来源，金额列 10、11
+	file, rows = exportAs(subX, ExportPayableUsages, "/api/payable_bill/usages/export",
+		"start_date=20261123&end_date=20261123", "zh-CN", "payable-channel-usages.xlsx")
+	assert.Equal(t, []string{"任务ID", "账单日期", "平台渠道ID", "平台渠道名称", "第三方站点渠道ID", "第三方站点渠道名称", "第三方站点渠道状态",
+		"第三方站点渠道状态类型", "第三方站点渠道分组", "当日金额(折前)($)", "累计金额($)", "增量说明", "同步时间", "计入账单"}, rows[0])
+	require.Len(t, rows, 2)
+	assert.Equal(t, []string{"2", "是"}, []string{rows[1][4], rows[1][13]})
+	sheet = file.GetSheetName(0)
+	for _, cell := range []string{"J2", "K2"} {
+		styleID, err := file.GetCellStyle(sheet, cell)
+		require.NoError(t, err)
+		style, err := file.GetStyle(styleID)
+		require.NoError(t, err)
+		require.NotNil(t, style.CustomNumFmt, cell)
+		assert.Equal(t, "0.000000", *style.CustomNumFmt)
+	}
+
+	// 子账号本人账单导出：只有账单日期与金额(折前)两列，金额列 2
+	file, rows = exportAs(subX, ExportPayableProviderBills, "/api/payable_bill/providers/export",
+		"start_date=20261123&end_date=20261123", "zh-CN", "payable-bills.xlsx")
+	assert.Equal(t, []string{"账单日期", "金额(折前)($)"}, rows[0])
+	require.Len(t, rows, 2)
+	assert.Equal(t, []string{"2026-11-23", "1.2"}, rows[1])
+	sheet = file.GetSheetName(0)
+	styleID, err := file.GetCellStyle(sheet, "B2")
+	require.NoError(t, err)
+	style, err := file.GetStyle(styleID)
+	require.NoError(t, err)
+	require.NotNil(t, style.CustomNumFmt)
+	assert.Equal(t, "0.000000", *style.CustomNumFmt)
+
+	for _, handler := range []gin.HandlerFunc{ExportPayableUsages, ExportPayableProviderBills,
+		ExportPayableSubAccountUsages, ExportPayableSubAccountBills} {
 		reply := receivableReplyOf(t, receivableRequest(t, http.MethodGet, "/export?start_date=x&end_date=20261122", nil, nil, handler))
 		assert.False(t, reply.Success)
 	}

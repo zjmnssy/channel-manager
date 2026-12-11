@@ -384,19 +384,30 @@ func SetApiRouter(router *gin.Engine) {
 			payableBillRoute.PUT("/settlement_methods/:provider_id", controller.SetPayableSettlementMethod)
 			payableBillRoute.POST("/providers/resettle", controller.ResettlePayableProviderBill)
 		}
-		// 渠道消费明细及其导出只给超管和渠道供应商，普通管理员不能访问；渠道供应商只能看到提供商是本人的行，看不到站点信息。
+		// 渠道消费明细及其导出只给超管、渠道供应商和提供商子账号，普通管理员不能访问；渠道供应商只能看到提供商是本人的行，
+		// 提供商子账号只能看到归属自己的行，两者都看不到站点信息。
 		payableUsageReadRoute := apiRouter.Group("/payable_bill")
-		payableUsageReadRoute.Use(middleware.ChannelSupplierAuth(), middleware.RequireRootOr(common.RoleChannelSupplierUser))
+		payableUsageReadRoute.Use(middleware.ChannelSupplierAuth(), middleware.RequireRootOr(common.RoleSupplierSubAccountUser, common.RoleChannelSupplierUser))
 		{
 			payableUsageReadRoute.GET("/usages", controller.GetPayableUsages)
 			payableUsageReadRoute.GET("/usages/export", controller.ExportPayableUsages)
 		}
-		// 提供商账单及其导出只给超管、渠道供应商和平台财务，普通管理员不能访问；渠道供应商只能看到本人的账单，平台财务看到的与超管相同。
+		// 提供商账单及其导出只给超管、渠道供应商、提供商子账号和平台财务，普通管理员不能访问；渠道供应商与提供商子账号只能看到
+		// 本人的账单，平台财务看到的与超管相同。
 		payableProviderReadRoute := apiRouter.Group("/payable_bill")
-		payableProviderReadRoute.Use(middleware.PlatformFinanceAuth(), middleware.RequireRootOr(common.RoleChannelSupplierUser, common.RolePlatformFinanceUser))
+		payableProviderReadRoute.Use(middleware.PlatformFinanceAuth(), middleware.RequireRootOr(common.RolePlatformFinanceUser, common.RoleSupplierSubAccountUser, common.RoleChannelSupplierUser))
 		{
 			payableProviderReadRoute.GET("/providers", controller.GetPayableProviderBills)
 			payableProviderReadRoute.GET("/providers/export", controller.ExportPayableProviderBills)
+		}
+		// 提供商查看名下子账号的明细与账单只给渠道供应商：子账号、平台财务、普通管理员和超管都不能访问。
+		payableSubAccountReadRoute := apiRouter.Group("/payable_bill")
+		payableSubAccountReadRoute.Use(middleware.ChannelSupplierAuth(), middleware.RequireExactRole(common.RoleChannelSupplierUser))
+		{
+			payableSubAccountReadRoute.GET("/sub_account_usages", controller.GetPayableSubAccountUsages)
+			payableSubAccountReadRoute.GET("/sub_account_usages/export", controller.ExportPayableSubAccountUsages)
+			payableSubAccountReadRoute.GET("/sub_account_bills", controller.GetPayableSubAccountBills)
+			payableSubAccountReadRoute.GET("/sub_account_bills/export", controller.ExportPayableSubAccountBills)
 		}
 		// 应付账单的站点、提供商筛选项只给超管和平台财务，普通管理员不能访问。
 		payableOptionRoute := apiRouter.Group("/payable_bill")
@@ -424,6 +435,17 @@ func SetApiRouter(router *gin.Engine) {
 			wecomRobotRoute.PUT("/:id", controller.UpdateWecomRobot)
 			wecomRobotRoute.DELETE("/:id", controller.DeleteWecomRobot)
 			wecomRobotRoute.POST("/:id/test", controller.SendWecomRobotTest)
+		}
+
+		// 子账号管理只给渠道供应商本人，超管、管理员也不能代管；每个接口只能操作调用者名下的子账号。
+		subAccountRoute := apiRouter.Group("/sub_account")
+		subAccountRoute.Use(middleware.ChannelSupplierAuth(), middleware.RequireExactRole(common.RoleChannelSupplierUser))
+		{
+			subAccountRoute.GET("/", controller.GetSubAccounts)
+			subAccountRoute.GET("/options", controller.GetSubAccountOptions)
+			subAccountRoute.POST("/", controller.CreateSubAccount)
+			subAccountRoute.PUT("/:id/password", controller.UpdateSubAccountPassword)
+			subAccountRoute.POST("/:id/manage", controller.ManageSubAccount)
 		}
 		handlePermissionRoute(apiRouter.Group("", middleware.DisableCache(), middleware.AdminAuth()), http.MethodGet, "/audit", authz.AuditRead, controller.GetAuditLogs)
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), controller.GetAuditLogs)

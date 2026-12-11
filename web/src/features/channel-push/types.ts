@@ -66,12 +66,20 @@ export type ServerMessage = { key: string; params?: Record<string, unknown> }
 
 export type ChannelPushRunStatus = 'running' | 'success' | 'partial' | 'failed'
 
+export type ChannelPushRunType =
+  | 'task'
+  | 'sub_account_freeze'
+  | 'sub_account_unfreeze'
+
 export type ChannelPushRun = {
   id: number
   task_id: number
   site_id: number
   site_name: string
   target_group: string
+  run_type?: ChannelPushRunType
+  sub_account_user_id?: number
+  sub_account_username?: string
   suppliers: SupplierRef[]
   status: ChannelPushRunStatus
   error: ServerMessage | null
@@ -116,6 +124,9 @@ export type TargetChannel = {
   type: number
   supplier_user_id: number
   supplier_username: string
+  sub_account_user_id?: number
+  sub_account_username?: string
+  sub_account_frozen?: boolean
   status: number
   models: string
 }
@@ -137,6 +148,8 @@ export type ChannelPushAction = {
   duplicate: boolean
   result: 'pending' | 'success' | 'failed' | 'skipped'
   error?: ServerMessage
+  sub_account_user_id?: number
+  sub_account_frozen?: boolean
 }
 
 export type ChannelPushOptions = {

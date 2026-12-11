@@ -34,6 +34,7 @@ import type {
   PayableSettlement,
   PayableSettlementMethod,
   PayableSettlementQuery,
+  PayableSubAccountBill,
   PayableUsage,
 } from './types'
 
@@ -64,11 +65,32 @@ export async function listPayablePullSites(
   return res.data
 }
 
+// Only a provider's usage details take the sub-account filter (0 = itself).
+function usageFilterParams(filter: PayableBillFilter) {
+  return {
+    ...filterParams(filter),
+    sub_account_ids: joinQueryList(filter.sub_account_ids),
+  }
+}
+
+// The sub-account lists filter on dates and sub-accounts alone.
+function subAccountFilterParams(filter: PayableBillFilter) {
+  return {
+    start_date: filter.start_date,
+    end_date: filter.end_date,
+    sub_account_ids: joinQueryList(filter.sub_account_ids),
+  }
+}
+
 export async function listPayableUsages(
   query: PayableBillQuery
 ): Promise<ApiResponse<Page<PayableUsage>>> {
   const res = await api.get(`${BASE}/usages`, {
-    params: { p: query.p, page_size: query.page_size, ...filterParams(query) },
+    params: {
+      p: query.p,
+      page_size: query.page_size,
+      ...usageFilterParams(query),
+    },
   })
   return res.data
 }
@@ -76,7 +98,55 @@ export async function listPayableUsages(
 export function exportPayableUsages(filter: PayableBillFilter): Promise<Blob> {
   return fetchExportFile(
     `${BASE}/usages/export`,
-    filterParams(filter),
+    usageFilterParams(filter),
+    i18n.t('Failed to export bills')
+  )
+}
+
+/** The provider's usage details of its sub-accounts. */
+export async function listPayableSubAccountUsages(
+  query: PayableBillQuery
+): Promise<ApiResponse<Page<PayableUsage>>> {
+  const res = await api.get(`${BASE}/sub_account_usages`, {
+    params: {
+      p: query.p,
+      page_size: query.page_size,
+      ...subAccountFilterParams(query),
+    },
+  })
+  return res.data
+}
+
+export function exportPayableSubAccountUsages(
+  filter: PayableBillFilter
+): Promise<Blob> {
+  return fetchExportFile(
+    `${BASE}/sub_account_usages/export`,
+    subAccountFilterParams(filter),
+    i18n.t('Failed to export bills')
+  )
+}
+
+/** The provider's bills split by sub-account. */
+export async function listPayableSubAccountBills(
+  query: PayableBillQuery
+): Promise<ApiResponse<Page<PayableSubAccountBill>>> {
+  const res = await api.get(`${BASE}/sub_account_bills`, {
+    params: {
+      p: query.p,
+      page_size: query.page_size,
+      ...subAccountFilterParams(query),
+    },
+  })
+  return res.data
+}
+
+export function exportPayableSubAccountBills(
+  filter: PayableBillFilter
+): Promise<Blob> {
+  return fetchExportFile(
+    `${BASE}/sub_account_bills/export`,
+    subAccountFilterParams(filter),
     i18n.t('Failed to export bills')
   )
 }

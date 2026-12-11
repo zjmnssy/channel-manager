@@ -18,16 +18,19 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Settings2 } from 'lucide-react'
+import { Settings2, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { getUserProfile } from '@/features/profile/api'
+import { useIsSupplierSubAccount } from '@/hooks/use-admin'
 import { ROLE } from '@/lib/roles'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -49,6 +52,17 @@ export function Channels() {
     retry: false,
     staleTime: 5 * 60 * 1000,
   })
+  // A frozen sub-account is told why its channels do not reach the sites.
+  const isSubAccount = useIsSupplierSubAccount()
+  const profileQuery = useQuery({
+    queryKey: ['user-profile', 'self'],
+    queryFn: async () =>
+      requireServerSuccess(await getUserProfile()).data ?? null,
+    enabled: isSubAccount,
+    retry: false,
+    staleTime: 60 * 1000,
+  })
+  const channelsFrozen = (profileQuery.data?.channels_frozen_at ?? 0) > 0
   const retryTimes = channelOpsQuery.data?.data?.retry_times
   const retryLabel =
     typeof retryTimes === 'number' ? `${t('Max Retries')}: ${retryTimes}` : null
@@ -98,7 +112,24 @@ export function Channels() {
           <ChannelsPrimaryButtons />
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <ChannelsTable />
+          {channelsFrozen ? (
+            <div className='flex h-full min-h-0 flex-col gap-2'>
+              <Alert variant='destructive' className='shrink-0'>
+                <TriangleAlert aria-hidden='true' />
+                <AlertTitle>{t('Channel Freeze')}</AlertTitle>
+                <AlertDescription>
+                  {t(
+                    'Your channels are frozen: they are not synced to downstream sites, and the channels on sites stay disabled.'
+                  )}
+                </AlertDescription>
+              </Alert>
+              <div className='min-h-0 flex-1'>
+                <ChannelsTable />
+              </div>
+            </div>
+          ) : (
+            <ChannelsTable />
+          )}
         </SectionPageLayout.Content>
       </SectionPageLayout>
 

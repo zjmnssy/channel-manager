@@ -43,6 +43,7 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 import { getChannelPushRunDetail } from '../api'
 import {
   CHANNEL_PUSH_CATEGORIES,
+  CHANNEL_PUSH_RUN_TYPE_LABELS,
   CHANNEL_PUSH_STATUS_LABELS,
 } from '../constants'
 import type {
@@ -107,12 +108,20 @@ export function RunDetailDialog(props: RunDetailDialogProps) {
     body = <ActionsView actions={query.data as ChannelPushAction[]} />
   }
 
+  // A sub-account synchronization belongs to no task; its type names it.
+  let runOwner = `${t('Task ID')} ${props.run.task_id}`
+  if (props.run.task_id === 0) {
+    const runTypeLabel =
+      CHANNEL_PUSH_RUN_TYPE_LABELS[props.run.run_type ?? 'task']
+    runOwner = runTypeLabel ? t(runTypeLabel) : '—'
+  }
+
   return (
     <Dialog
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={t(DIALOG_TITLE_KEYS[props.kind])}
-      description={`${t('Task ID')} ${props.run.task_id} · ${formatTimestampToDate(props.run.started_at)}`}
+      description={`${runOwner} · ${formatTimestampToDate(props.run.started_at)}`}
       contentClassName='max-w-[calc(100%-2rem)] sm:max-w-[90vw] xl:max-w-[1200px]'
       contentHeight='min(70vh, 680px)'
       bodyClassName='flex h-full min-h-0 flex-col gap-3'
@@ -225,6 +234,11 @@ function TargetChannelsTable(props: { channels: TargetChannel[] }) {
         ),
       },
       {
+        accessorKey: 'sub_account_username',
+        header: t('Sub-account'),
+        cell: ({ row }) => row.original.sub_account_username || '—',
+      },
+      {
         accessorKey: 'status',
         header: t('Status'),
         cell: ({ row }) => channelPushStatusLabel(t, row.original.status),
@@ -291,15 +305,25 @@ function ActionsTable(props: { actions: ChannelPushAction[] }) {
       {
         id: 'local',
         header: t('Local Channel'),
-        cell: ({ row }) => {
-          if (!row.original.local_channel_id) return '—'
-          return (
-            <span className='flex items-center gap-1.5'>
-              <TableId value={row.original.local_channel_id} />
-              <TruncatedText text={row.original.local_channel_name} />
-            </span>
-          )
-        },
+        cell: ({ row }) => (
+          <span className='flex items-center gap-1.5'>
+            {row.original.local_channel_id ? (
+              <>
+                <TableId value={row.original.local_channel_id} />
+                <TruncatedText text={row.original.local_channel_name} />
+              </>
+            ) : (
+              '—'
+            )}
+            {row.original.sub_account_frozen && (
+              <StatusBadge
+                label={t('Frozen')}
+                variant='warning'
+                copyable={false}
+              />
+            )}
+          </span>
+        ),
       },
       {
         id: 'remote',
@@ -386,16 +410,29 @@ function ActionResult(props: { action: ChannelPushAction }) {
       <StatusBadge label={t('Succeeded')} variant='success' copyable={false} />
     )
   }
-  if (action.result !== 'failed') {
+  if (action.result !== 'failed' && !action.error) {
     return (
       <StatusBadge label={t('Not called')} variant='neutral' copyable={false} />
     )
   }
+  // Failed actions carry their error; a skipped action can carry a reason too
+  // (for example, the sub-account's channels were frozen after planning).
+  const isFailed = action.result === 'failed'
   return (
     <div className='flex min-w-0 flex-col items-start gap-0.5'>
-      <StatusBadge label={t('Failed')} variant='danger' copyable={false} />
+      <StatusBadge
+        label={t(isFailed ? 'Failed' : 'Not called')}
+        variant={isFailed ? 'danger' : 'neutral'}
+        copyable={false}
+      />
       {action.error && (
-        <span className='text-destructive text-xs whitespace-normal'>
+        <span
+          className={
+            isFailed
+              ? 'text-destructive text-xs whitespace-normal'
+              : 'text-muted-foreground text-xs whitespace-normal'
+          }
+        >
           {t(action.error.key, action.error.params)}
         </span>
       )}

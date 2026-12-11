@@ -88,6 +88,7 @@ import {
   handleUpdateChannelField,
   handleUpdateTagField,
   createChannelFieldUpdateScheduler,
+  isChannelRowReadOnly,
   isTagAggregateRow,
   type TagRow,
 } from '../lib'
@@ -148,6 +149,8 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
   if (addCount === 0 && removeCount === 0) {
     return null
   }
+  // A row the provider only reads shows its pending updates without opening them.
+  const readOnly = isChannelRowReadOnly(channel)
 
   return (
     <div className='flex items-center gap-0.5'>
@@ -157,17 +160,21 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
           variant='success'
           size='sm'
           copyable={false}
-          className='cursor-pointer'
-          onClick={(e: React.MouseEvent) => {
-            e.stopPropagation()
-            setCurrentRow(channel)
-            upstream.openModal(
-              channel,
-              meta.pendingAddModels,
-              meta.pendingRemoveModels,
-              'add'
-            )
-          }}
+          className={readOnly ? undefined : 'cursor-pointer'}
+          onClick={
+            readOnly
+              ? undefined
+              : (e: React.MouseEvent) => {
+                  e.stopPropagation()
+                  setCurrentRow(channel)
+                  upstream.openModal(
+                    channel,
+                    meta.pendingAddModels,
+                    meta.pendingRemoveModels,
+                    'add'
+                  )
+                }
+          }
         />
       )}
       {removeCount > 0 && (
@@ -176,20 +183,33 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
           variant='danger'
           size='sm'
           copyable={false}
-          className='cursor-pointer'
-          onClick={(e: React.MouseEvent) => {
-            e.stopPropagation()
-            setCurrentRow(channel)
-            upstream.openModal(
-              channel,
-              meta.pendingAddModels,
-              meta.pendingRemoveModels,
-              'remove'
-            )
-          }}
+          className={readOnly ? undefined : 'cursor-pointer'}
+          onClick={
+            readOnly
+              ? undefined
+              : (e: React.MouseEvent) => {
+                  e.stopPropagation()
+                  setCurrentRow(channel)
+                  upstream.openModal(
+                    channel,
+                    meta.pendingAddModels,
+                    meta.pendingRemoveModels,
+                    'remove'
+                  )
+                }
+          }
         />
       )}
     </div>
+  )
+}
+
+/** A value the row only shows: the provider may not change a sub-account's channel. */
+function ReadOnlyNumber({ value }: { value: number | null | undefined }) {
+  return (
+    <span className='text-muted-foreground font-mono text-sm tabular-nums'>
+      {value ?? 0}
+    </span>
   )
 }
 
@@ -197,6 +217,9 @@ function UpstreamUpdateTags({ channel }: { channel: Channel }) {
  * Priority cell component with inline editing
  */
 function PriorityCell({ channel }: { channel: Channel }) {
+  if (isChannelRowReadOnly(channel)) {
+    return <ReadOnlyNumber value={channel.priority} />
+  }
   if (isTagAggregateRow(channel)) {
     return <TagPriorityCell channel={channel} />
   }
@@ -286,6 +309,9 @@ function ChannelFieldCell({
  * Weight cell component with inline editing
  */
 function WeightCell({ channel }: { channel: Channel }) {
+  if (isChannelRowReadOnly(channel)) {
+    return <ReadOnlyNumber value={channel.weight} />
+  }
   if (isTagAggregateRow(channel)) {
     return <TagWeightCell channel={channel} />
   }
@@ -471,15 +497,20 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     )
   }
 
-  // Regular channel row: show used and remaining with click to update
+  // Regular channel row: show used and remaining with click to update. A row
+  // the provider only reads shows them alone: it neither updates the balance
+  // nor opens Codex usage or an inference server's status.
+  const readOnly = isChannelRowReadOnly(channel)
   const variant = getBalanceVariant(balance)
-  const isInferenceChannel =
-    channel.type === CHANNEL_TYPE_VLLM || channel.type === CHANNEL_TYPE_SGLANG
+  const opensCodexUsage = !readOnly && channel.type === 57
+  const opensInferenceStatus =
+    !readOnly &&
+    (channel.type === CHANNEL_TYPE_VLLM || channel.type === CHANNEL_TYPE_SGLANG)
   const inferenceStatusLabel =
     channel.type === CHANNEL_TYPE_SGLANG ? t('SGLang status') : t('vLLM status')
 
   const handleClickUpdate = async () => {
-    if (isInferenceChannel) {
+    if (opensInferenceStatus) {
       setCurrentRow(channel)
       setOpen('inference-status')
       return
@@ -489,7 +520,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     }
 
     setIsUpdating(true)
-    if (channel.type === 57) {
+    if (opensCodexUsage) {
       try {
         const res = await getCodexUsage(channel.id)
         if (!res.success) {
@@ -535,21 +566,21 @@ export function BalanceCell({ channel }: { channel: Channel }) {
   let remainingBadgeLabel = sensitiveVisible ? remainingDisplay : SENSITIVE_MASK
   if (sensitiveVisible && isUpdating) {
     remainingBadgeLabel = t('Updating...')
-  } else if (sensitiveVisible && channel.type === 57) {
+  } else if (sensitiveVisible && opensCodexUsage) {
     remainingBadgeLabel = t('Account Info')
-  } else if (sensitiveVisible && isInferenceChannel) {
+  } else if (sensitiveVisible && opensInferenceStatus) {
     remainingBadgeLabel = inferenceStatusLabel
   }
   let remainingTooltipLabel = remainingLabel
   if (!sensitiveVisible) {
     remainingTooltipLabel = maskedRemainingLabel
-  } else if (channel.type === 57) {
+  } else if (opensCodexUsage) {
     remainingTooltipLabel = t('Click to view Codex usage')
-  } else if (isInferenceChannel) {
+  } else if (opensInferenceStatus) {
     remainingTooltipLabel = inferenceStatusLabel
   }
   let remainingBadgeVariant: StatusBadgeProps['variant'] = variant
-  if (channel.type === 57 || isInferenceChannel) {
+  if (opensCodexUsage || opensInferenceStatus) {
     remainingBadgeVariant = 'info'
   } else if (isUpdating || !balanceQueryable) {
     remainingBadgeVariant = 'neutral'
@@ -560,7 +591,8 @@ export function BalanceCell({ channel }: { channel: Channel }) {
     if (usedPercent >= 70) remainingBadgeVariant = 'warning'
     if (usedPercent >= 90) remainingBadgeVariant = 'danger'
   }
-  const balanceClickable = !isInferenceChannel && balanceQueryable
+  const balanceClickable =
+    !readOnly && !opensInferenceStatus && balanceQueryable
   const remainingBadge = (
     <StatusBadge
       label={remainingBadgeLabel}
@@ -573,7 +605,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
       onClick={balanceClickable ? handleClickUpdate : undefined}
     />
   )
-  const balanceQueryHint = balanceClickable && channel.type !== 57
+  const balanceQueryHint = balanceClickable && !opensCodexUsage
 
   return (
     <TooltipProvider>
@@ -598,7 +630,7 @@ export function BalanceCell({ channel }: { channel: Channel }) {
         <Tooltip>
           <TooltipTrigger
             render={
-              isInferenceChannel ? (
+              opensInferenceStatus ? (
                 <Button
                   variant='ghost'
                   size='sm'
@@ -678,7 +710,10 @@ export function useChannelsColumns(
 ): ColumnDef<Channel>[] {
   const { t, i18n } = useTranslation()
   const { sensitiveVisible } = useChannels()
-  const isAdmin = (useAuthStore((s) => s.auth.user)?.role ?? 0) >= ROLE.ADMIN
+  const role = useAuthStore((s) => s.auth.user)?.role ?? 0
+  const currentUserId = useAuthStore((s) => s.auth.user?.id ?? 0)
+  const isAdmin = role >= ROLE.ADMIN
+  const isSupplier = role === ROLE.CHANNEL_SUPPLIER
   const enableSelection = options.enableSelection ?? true
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   // The column definitions only depend on the translation function, the active
@@ -705,8 +740,8 @@ export function useChannelsColumns(
               cell: ({ row }) => {
                 const isTagRow = isTagAggregateRow(row.original)
 
-                // Don't show checkbox for tag rows
-                if (isTagRow) {
+                // Don't show checkbox for tag rows or rows the provider only reads
+                if (isTagRow || row.original.read_only) {
                   return null
                 }
 
@@ -848,6 +883,40 @@ export function useChannelsColumns(
         size: 260,
         minSize: 200,
       },
+      // Sub-account column (channel suppliers only)
+      ...(isSupplier
+        ? [
+            {
+              id: 'creator',
+              header: t('Sub-account'),
+              meta: { mobileHidden: true },
+              cell: ({ row }) => {
+                const channel = row.original
+                if (isTagAggregateRow(channel)) return null
+                const creatorId = channel.creator_user_id ?? 0
+                if (!creatorId || creatorId === currentUserId) {
+                  return <span className='text-muted-foreground'>—</span>
+                }
+                if (channel.creator_username) {
+                  return (
+                    <TruncatedText
+                      text={channel.creator_username}
+                      maxWidth='max-w-full'
+                    />
+                  )
+                }
+                return (
+                  <span className='text-muted-foreground'>
+                    {t('Deleted user #{{id}}', { id: creatorId })}
+                  </span>
+                )
+              },
+              enableSorting: false,
+              size: 140,
+            } satisfies ColumnDef<Channel>,
+          ]
+        : []),
+
       // Creator column (administrators only; the backend returns it only to them)
       ...(isAdmin
         ? [
@@ -874,20 +943,43 @@ export function useChannelsColumns(
                     </span>
                   )
                 }
-                // A channel supplier's channel never serves relay, even after
-                // its creator becomes an administrator or is deleted.
-                if (channel.creator_role !== ROLE.CHANNEL_SUPPLIER) {
+                const parentUsername = channel.creator_parent_username
+                if (
+                  !parentUsername &&
+                  channel.creator_role !== ROLE.CHANNEL_SUPPLIER
+                ) {
                   return creator
                 }
                 return (
                   <div className='flex max-w-full min-w-0 flex-col items-start gap-1'>
                     {creator}
-                    <StatusBadge
-                      label={t('Channel Supplier')}
-                      variant='info'
-                      size='sm'
-                      copyable={false}
-                    />
+                    {/* A channel supplier's channel never serves relay, even
+                      after its creator becomes an administrator or is deleted.
+                      A sub-account's channel is labelled as such instead. */}
+                    {channel.creator_role === ROLE.CHANNEL_SUPPLIER &&
+                      !parentUsername && (
+                        <StatusBadge
+                          label={t('Channel Supplier')}
+                          variant='info'
+                          size='sm'
+                          copyable={false}
+                        />
+                      )}
+                    {parentUsername && (
+                      <>
+                        <StatusBadge
+                          label={t('Provider Sub-account')}
+                          variant='info'
+                          size='sm'
+                          copyable={false}
+                        />
+                        <span className='text-muted-foreground text-xs'>
+                          {t('Belongs to: {{username}}', {
+                            username: parentUsername,
+                          })}
+                        </span>
+                      </>
+                    )}
                   </div>
                 )
               },
@@ -1094,6 +1186,15 @@ export function useChannelsColumns(
             isMultiKey && keySize > 0
               ? `${t(config.label)} (${enabledCount}/${keySize})`
               : t(config.label)
+          const frozenBadge = channel.sub_account_frozen ? (
+            <StatusBadge
+              label={t('Frozen')}
+              variant='warning'
+              size='sm'
+              copyable={false}
+              showDot={false}
+            />
+          ) : null
 
           // Auto-disabled: show reason and time tooltip
           if (status === 3) {
@@ -1115,35 +1216,52 @@ export function useChannelsColumns(
 
             if (statusReason || statusTime) {
               return (
-                <TooltipProvider delay={100}>
-                  <Tooltip>
-                    <TooltipTrigger render={<span />}>
-                      <StatusBadge
-                        label={label}
-                        variant={config.variant}
-                        size='sm'
-                        copyable={false}
-                      />
-                    </TooltipTrigger>
-                    <TooltipContent side='top' className='max-w-xs'>
-                      <div className='space-y-1 text-xs'>
-                        {statusReason && (
-                          <div className='wrap-anywhere'>
-                            {t('Reason:')}{' '}
-                            {translateServerText(t, statusReason)}
-                          </div>
-                        )}
-                        {statusTime && (
-                          <div>
-                            {t('Time:')} {statusTime}
-                          </div>
-                        )}
-                      </div>
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
+                <div className='flex items-center gap-1'>
+                  <TooltipProvider delay={100}>
+                    <Tooltip>
+                      <TooltipTrigger render={<span />}>
+                        <StatusBadge
+                          label={label}
+                          variant={config.variant}
+                          size='sm'
+                          copyable={false}
+                        />
+                      </TooltipTrigger>
+                      <TooltipContent side='top' className='max-w-xs'>
+                        <div className='space-y-1 text-xs'>
+                          {statusReason && (
+                            <div className='wrap-anywhere'>
+                              {t('Reason:')}{' '}
+                              {translateServerText(t, statusReason)}
+                            </div>
+                          )}
+                          {statusTime && (
+                            <div>
+                              {t('Time:')} {statusTime}
+                            </div>
+                          )}
+                        </div>
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                  {frozenBadge}
+                </div>
               )
             }
+          }
+
+          if (frozenBadge) {
+            return (
+              <div className='flex items-center gap-1'>
+                <StatusBadge
+                  label={label}
+                  variant={config.variant}
+                  size='sm'
+                  copyable={false}
+                />
+                {frozenBadge}
+              </div>
+            )
           }
 
           return (
@@ -1370,6 +1488,14 @@ export function useChannelsColumns(
         meta: { pinned: 'right' as const },
       },
     ],
-    [enableSelection, t, locale, sensitiveVisible, isAdmin]
+    [
+      enableSelection,
+      t,
+      locale,
+      sensitiveVisible,
+      isAdmin,
+      isSupplier,
+      currentUserId,
+    ]
   )
 }

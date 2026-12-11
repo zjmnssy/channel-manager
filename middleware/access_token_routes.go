@@ -276,6 +276,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/payable_bill/providers":                       accessTokenSessionRule,
 	"GET /api/payable_bill/usages/export":                   accessTokenSessionRule,
 	"GET /api/payable_bill/providers/export":                accessTokenSessionRule,
+	"GET /api/payable_bill/sub_account_usages":              accessTokenSessionRule,
+	"GET /api/payable_bill/sub_account_usages/export":       accessTokenSessionRule,
+	"GET /api/payable_bill/sub_account_bills":               accessTokenSessionRule,
+	"GET /api/payable_bill/sub_account_bills/export":        accessTokenSessionRule,
 	"GET /api/payable_bill/options":                         accessTokenSessionRule,
 	"PUT /api/payable_bill/usages/:id/provider":             accessTokenSessionRule,
 	"GET /api/payable_bill/settlement_methods":              accessTokenSessionRule,
@@ -296,6 +300,13 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"PUT /api/wecom_robot/:id":       accessTokenSessionRule,
 	"DELETE /api/wecom_robot/:id":    accessTokenSessionRule,
 	"POST /api/wecom_robot/:id/test": accessTokenSessionRule,
+
+	// router/api-router.go: /api/sub_account
+	"GET /api/sub_account/":             accessTokenSessionRule,
+	"GET /api/sub_account/options":      accessTokenSessionRule,
+	"POST /api/sub_account/":            accessTokenSessionRule,
+	"PUT /api/sub_account/:id/password": accessTokenSessionRule,
+	"POST /api/sub_account/:id/manage":  accessTokenSessionRule,
 
 	// router/api-router.go: /api/audit, /api/log, /api/data
 	"GET /api/audit/self":                       accessTokenScopeRule("usage:read"),

@@ -25,7 +25,7 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { AuthOperationError } from '@/lib/secure-verification'
 
 import { deleteUser } from '../api'
-import { ERROR_MESSAGES } from '../constants'
+import { ERROR_MESSAGES, USER_ROLE } from '../constants'
 import { getUserActionMessage } from '../lib'
 import { useUsers } from './users-provider'
 
@@ -84,6 +84,11 @@ export function UsersDeleteDialog() {
           {t('This will permanently delete user')}{' '}
           <span className='font-semibold'>{currentRow?.username}</span>
           {t('. This action cannot be undone.')}
+          {currentRow?.role === USER_ROLE.SUPPLIER_SUB_ACCOUNT && (
+            <div>
+              {t("The sub-account's bills and channel records will be kept")}
+            </div>
+          )}
         </>
       }
       confirmText={isDeleting ? t('Deleting...') : t('Delete')}

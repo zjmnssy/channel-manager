@@ -22,27 +22,45 @@ import {
   beijingYesterday,
   monthStart,
 } from '@/features/receivable-bills/lib/bill-date'
-import { useIsChannelSupplier } from '@/hooks/use-admin'
+import {
+  useIsChannelSupplier,
+  useIsSupplierSubAccount,
+} from '@/hooks/use-admin'
 
+import { isSubAccountTab, MYSELF_SUB_ACCOUNT_VALUE } from '../constants'
 import type { PayableBillFilter } from '../types'
 
 const route = getRouteApi('/_authenticated/payable-bills/')
 
 /**
- * The date, site and provider filters that the details and provider bills
- * tabs share in the URL; `PayableBillFilterBar` edits them. The latest bill
- * date is yesterday: a day is pulled after it ends. A channel supplier gets
- * only their own rows and filters by date alone, so the site and provider
- * filters in the URL do not apply to them.
+ * The date, site, provider and sub-account filters that the tabs share in the
+ * URL; `PayableBillFilterBar` edits them. The latest bill date is yesterday: a
+ * day is pulled after it ends. A channel supplier and a provider sub-account
+ * get only their own rows, so the site and provider filters in the URL do not
+ * apply to them. Only a provider filters by sub-account, on the usage details
+ * (0 = its own rows) and the sub-account tabs (sub-accounts only); the key is
+ * left out when no sub-account is chosen or the tab does not take it.
  */
-export function usePayableBillFilter(): Required<PayableBillFilter> {
+export function usePayableBillFilter(): Required<
+  Omit<PayableBillFilter, 'sub_account_ids'>
+> &
+  Pick<PayableBillFilter, 'sub_account_ids'> {
   const search = route.useSearch()
   const supplier = useIsChannelSupplier()
+  const subAccount = useIsSupplierSubAccount()
   const yesterday = beijingYesterday()
+  const ownRowsOnly = supplier || subAccount
+  const subAccountValues = (search.subAccounts ?? []).filter(
+    (value) =>
+      !isSubAccountTab(search.tab) || value !== MYSELF_SUB_ACCOUNT_VALUE
+  )
+  const subAccountIds =
+    supplier && search.tab !== 'providers' ? subAccountValues.map(Number) : []
   return {
     start_date: search.start ?? monthStart(yesterday),
     end_date: search.end ?? yesterday,
-    site_ids: supplier ? [] : (search.sites ?? []).map(Number),
-    provider_ids: supplier ? [] : (search.providers ?? []).map(Number),
+    site_ids: ownRowsOnly ? [] : (search.sites ?? []).map(Number),
+    provider_ids: ownRowsOnly ? [] : (search.providers ?? []).map(Number),
+    ...(subAccountIds.length > 0 && { sub_account_ids: subAccountIds }),
   }
 }

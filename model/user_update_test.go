@@ -91,6 +91,47 @@ func TestUserUpdateDoesNotOverwriteConcurrentAccountingOrTokenChanges(t *testing
 	assert.Equal(t, "rotated-token", got.GetAccessToken())
 }
 
+// Only their own operations write the provider link, the freeze and the
+// platform's disable of a sub-account, so a stale copy saved with Update must
+// not bring back what they changed in the meantime.
+func TestUserUpdateDoesNotOverwriteSubAccountColumns(t *testing.T) {
+	setupUserUpdateTestState(t)
+	// A freeze registers the synchronization of every site; there is none here.
+	require.NoError(t, DB.AutoMigrate(&ThirdPartySite{}))
+
+	provider := User{Username: "stale-provider", Password: "password", Role: common.RoleChannelSupplierUser,
+		Status: common.UserStatusEnabled, AffCode: "stale-provider-aff"}
+	require.NoError(t, DB.Create(&provider).Error)
+	subAccount := User{Username: "stale-sub-account", Password: "password", Role: common.RoleSupplierSubAccountUser,
+		Status: common.UserStatusEnabled, AffCode: "stale-sub-account-aff", ParentUserId: provider.Id, PlatformDisabledAt: 1700}
+	require.NoError(t, DB.Create(&subAccount).Error)
+	changed, err := SetSubAccountChannelsFrozen(provider.Id, subAccount.Id, true, 1800)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	staleUser, err := GetUserById(subAccount.Id, true)
+	require.NoError(t, err)
+	require.EqualValues(t, 1800, staleUser.ChannelsFrozenAt)
+
+	// Meanwhile the provider unfreezes the channels, the platform lifts its
+	// disable, and the provider's hard delete unlinks the sub-account.
+	changed, err = SetSubAccountChannelsFrozen(provider.Id, subAccount.Id, false, 1900)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", subAccount.Id).Update("platform_disabled_at", 0).Error)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", subAccount.Id).Update("parent_user_id", 0).Error)
+
+	staleUser.DisplayName = "after"
+	require.NoError(t, staleUser.Update(false))
+
+	var got User
+	require.NoError(t, DB.First(&got, subAccount.Id).Error)
+	assert.Equal(t, "after", got.DisplayName)
+	assert.Zero(t, got.ChannelsFrozenAt)
+	assert.Zero(t, got.PlatformDisabledAt)
+	assert.Zero(t, got.ParentUserId)
+}
+
 func TestUsageAccountingSupportsSignedDirectAndBatchDeltas(t *testing.T) {
 	setupUserUpdateTestState(t)
 	resetBatchUpdateTestState(t)

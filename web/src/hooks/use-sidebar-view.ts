@@ -64,7 +64,10 @@ export function useSidebarView(): ResolvedSidebarView {
     const role = userRole ?? ROLE.GUEST
     const isPlatformFinance = role === ROLE.PLATFORM_FINANCE
     const seesAdminGroup =
-      role >= ROLE.ADMIN || role === ROLE.CHANNEL_SUPPLIER || isPlatformFinance
+      role >= ROLE.ADMIN ||
+      role === ROLE.CHANNEL_SUPPLIER ||
+      role === ROLE.SUPPLIER_SUB_ACCOUNT ||
+      isPlatformFinance
     return configFilteredRoot
       .filter((group) => (group.id === 'admin' ? seesAdminGroup : true))
       .map((group) => {

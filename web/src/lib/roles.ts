@@ -22,6 +22,7 @@ export const ROLE = {
   GUEST: 0, // 后续如果需要用到这个角色那就再加，同语先留一下
   USER: 1,
   PLATFORM_FINANCE: 3,
+  SUPPLIER_SUB_ACCOUNT: 4,
   CHANNEL_SUPPLIER: 5,
   ADMIN: 10,
   SUPER_ADMIN: 100,
@@ -35,6 +36,7 @@ const ROLE_LABEL_KEYS: Record<RoleValue, string> = {
   [ROLE.SUPER_ADMIN]: 'Super Admin',
   [ROLE.ADMIN]: 'Admin',
   [ROLE.CHANNEL_SUPPLIER]: 'Channel Supplier',
+  [ROLE.SUPPLIER_SUB_ACCOUNT]: 'Provider Sub-account',
   [ROLE.PLATFORM_FINANCE]: 'Platform Finance',
   [ROLE.USER]: 'User',
   [ROLE.GUEST]: 'Guest',

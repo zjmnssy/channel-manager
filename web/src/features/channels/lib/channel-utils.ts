@@ -620,6 +620,17 @@ export function isTagAggregateRow(row: Channel | TagRow): row is TagRow {
   return Array.isArray((row as TagRow).children)
 }
 
+/**
+ * A row the provider may only look at: one of its sub-account's channels, or a
+ * tag row holding at least one such channel.
+ */
+export function isChannelRowReadOnly(row: Channel | TagRow): boolean {
+  if (isTagAggregateRow(row)) {
+    return row.children.some((child) => child.read_only === true)
+  }
+  return row.read_only === true
+}
+
 export function getChannelTableRowId(row: Channel | TagRow): string {
   if (isTagAggregateRow(row)) {
     return `tag:${row.tag || ''}`

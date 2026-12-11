@@ -566,6 +566,19 @@ const AUDIT_TEMPLATES: Record<string, string> = {
     'Set the settlement method of provider #{{provider_id}}',
   'payable_bill.resettle_provider':
     'Re-settled the bill of provider #{{provider_id}}',
+  // Sub-accounts
+  'supplier.sub_account.create':
+    'Created sub-account {{username}} (ID: {{id}})',
+  'supplier.sub_account.update_password':
+    'Changed the password of sub-account {{username}} (ID: {{id}})',
+  'supplier.sub_account.disable':
+    'Disabled sub-account {{username}} (ID: {{id}})',
+  'supplier.sub_account.enable':
+    'Enabled sub-account {{username}} (ID: {{id}})',
+  'supplier.sub_account.freeze':
+    'Froze the channels of sub-account {{username}} (ID: {{id}})',
+  'supplier.sub_account.unfreeze':
+    'Unfroze the channels of sub-account {{username}} (ID: {{id}})',
   // Provider mapping rules
   'provider_mapping.create': 'Created provider mapping rule #{{rule_id}}',
   'provider_mapping.update': 'Updated provider mapping rule #{{rule_id}}',

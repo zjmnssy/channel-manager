@@ -130,6 +130,8 @@ type PayableChannelUsage struct {
 	ProviderName        string   `json:"provider_name" gorm:"size:64"`
 	ProviderSource      string   `json:"provider_source" gorm:"size:16"`
 	PayableDiscount     *float64 `json:"payable_discount"`
+	SubAccountUserId    int      `json:"sub_account_user_id" gorm:"not null;default:0;index"` // 0 = 这一行的站点渠道不是子账号建的
+	SubAccountUsername  string   `json:"sub_account_username" gorm:"type:varchar(64);not null;default:''"`
 	SyncedAt            int64    `json:"synced_at"`
 	CreatedTime         int64    `json:"created_time"`
 	UpdatedTime         int64    `json:"updated_time"`

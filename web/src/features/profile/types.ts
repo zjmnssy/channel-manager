@@ -71,6 +71,8 @@ export interface UserProfile {
   invite_user_id?: number
   /** Account creation timestamp */
   created_time: number
+  /** Unix seconds the channels were frozen; 0 when they are not. */
+  channels_frozen_at?: number
   /** User settings (JSON string) */
   setting?: string
   /** WeChat ID (OAuth) */

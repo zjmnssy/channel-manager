@@ -46,6 +46,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { useMediaQuery } from '@/hooks'
+import { useIsChannelSupplier } from '@/hooks/use-admin'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { hasPermission } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
@@ -113,7 +114,9 @@ export function ChannelsTable() {
     sensitiveVisible,
     setSensitiveVisible,
     priorityActionContainer,
+    subAccounts,
   } = useChannels()
+  const isSupplier = useIsChannelSupplier()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
   const idSort = sorting[0]?.id === 'id'
@@ -150,6 +153,7 @@ export function ChannelsTable() {
       },
       { columnId: 'type', searchKey: 'type', type: 'array' },
       { columnId: 'group', searchKey: 'group', type: 'array' },
+      { columnId: 'creator', searchKey: 'creators', type: 'array' },
       { columnId: 'model', searchKey: 'model', type: 'string' },
     ],
   })
@@ -179,6 +183,13 @@ export function ChannelsTable() {
   )
   const groupFilter =
     (columnFilters.find((f) => f.id === 'group')?.value as string[]) || []
+  const creatorFilter =
+    (columnFilters.find((f) => f.id === 'creator')?.value as string[]) || []
+  // Only a channel supplier may narrow the list by creator.
+  const creatorUserIds =
+    isSupplier && creatorFilter.length > 0 && !creatorFilter.includes('all')
+      ? creatorFilter.join(',')
+      : undefined
   const {
     value: modelFilter,
     inputValue: modelFilterInput,
@@ -252,6 +263,7 @@ export function ChannelsTable() {
           : undefined,
       tag_mode: enableTagMode,
       id_sort: idSort,
+      creator_user_ids: creatorUserIds,
       ...sortParams,
       p: pagination.pageIndex + 1,
       page_size: pagination.pageSize,
@@ -276,6 +288,7 @@ export function ChannelsTable() {
                 : undefined,
             tag_mode: enableTagMode,
             id_sort: idSort,
+            creator_user_ids: creatorUserIds,
             ...sortParams,
             p: pagination.pageIndex + 1,
             page_size: pagination.pageSize,
@@ -298,6 +311,7 @@ export function ChannelsTable() {
                 : undefined,
             tag_mode: enableTagMode,
             id_sort: idSort,
+            creator_user_ids: creatorUserIds,
             ...sortParams,
             p: pagination.pageIndex + 1,
             page_size: pagination.pageSize,
@@ -327,6 +341,19 @@ export function ChannelsTable() {
     defaultMode: 'card',
   })
   const user = useAuthStore((state) => state.auth.user)
+  // The provider narrows the list to itself or one of its sub-accounts.
+  const creatorFilterOptions = useMemo(
+    () => [
+      { label: t('Myself'), value: String(user?.id ?? 0) },
+      ...subAccounts.map((account) => ({
+        value: String(account.id),
+        label: account.deleted
+          ? t('{{name}} (deleted)', { name: account.username })
+          : account.username,
+      })),
+    ],
+    [t, user?.id, subAccounts]
+  )
   const sortField = (sorting[0]?.id ??
     (idSort ? 'id' : 'priority')) as ChannelSortBy
   const sortDesc = sorting[0]?.desc ?? true
@@ -423,7 +450,8 @@ export function ChannelsTable() {
     pagination,
     globalFilter,
     enableRowSelection: batchMode
-      ? (row: Row<Channel>) => !isTagAggregateRow(row.original)
+      ? (row: Row<Channel>) =>
+          !isTagAggregateRow(row.original) && !row.original.read_only
       : false,
     onSortingChange: handleSortingChange,
     onColumnFiltersChange: handleColumnFiltersChange,
@@ -588,6 +616,15 @@ export function ChannelsTable() {
                 options: groupFilterOptions,
                 singleSelect: true,
               },
+              ...(isSupplier
+                ? [
+                    {
+                      columnId: 'creator',
+                      title: t('Sub-account'),
+                      options: creatorFilterOptions,
+                    },
+                  ]
+                : []),
             ],
             preActions: (
               <>

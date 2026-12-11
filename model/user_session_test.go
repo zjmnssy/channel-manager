@@ -599,7 +599,9 @@ func TestUserBaseIncludesAuthorizationFields(t *testing.T) {
 	assert.Equal(t, user.Role, base.Role)
 	assert.Equal(t, user.AuthVersion, base.AuthVersion)
 	assert.Equal(t, userCacheSchemaVersion, base.CacheSchema)
+	assert.Equal(t, 3, userCacheSchemaVersion)
 	assert.Equal(t, user.Quota, base.Quota)
+	assert.Equal(t, 7, (&User{ParentUserId: 7}).ToBaseUser().ParentUserId)
 }
 
 func TestUserUpdateBumpsAuthVersionOnlyForAuthorizationChanges(t *testing.T) {

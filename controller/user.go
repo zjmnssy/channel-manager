@@ -189,6 +189,12 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 		)
 	}
 	if err != nil {
+		// The credentials have been verified by now, so naming the cause tells
+		// nothing to someone without them.
+		if errors.Is(err, service.ErrSubAccountParentUnavailable) {
+			common.ApiErrorT(c, "The parent provider account is unavailable, so this sub-account cannot sign in")
+			return
+		}
 		writeAuthSessionError(c, err)
 		return
 	}
@@ -343,6 +349,10 @@ func GetAllUsers(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if err := model.FillParentUsernames(users); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(users)
@@ -370,6 +380,10 @@ func SearchUsers(c *gin.Context) {
 	sortOptions := model.NewUserSortOptions(c.Query("sort_by"), c.Query("sort_order"))
 	users, total, err := model.SearchUsers(keyword, group, role, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), sortOptions)
 	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := model.FillParentUsernames(users); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -501,32 +515,33 @@ func buildSelfUserData(user *model.User) map[string]any {
 	permissions := calculateUserPermissions(user.Role)
 	permissions["admin_permissions"] = authz.Capabilities(user.Id, user.Role)
 	return map[string]any{
-		"id":                user.Id,
-		"username":          user.Username,
-		"display_name":      user.DisplayName,
-		"has_password":      user.HasPassword,
-		"role":              user.Role,
-		"status":            user.Status,
-		"email":             user.Email,
-		"github_id":         user.GitHubId,
-		"discord_id":        user.DiscordId,
-		"oidc_id":           user.OidcId,
-		"wechat_id":         user.WeChatId,
-		"telegram_id":       user.TelegramId,
-		"group":             user.Group,
-		"quota":             user.Quota,
-		"used_quota":        user.UsedQuota,
-		"request_count":     user.RequestCount,
-		"aff_code":          user.AffCode,
-		"aff_count":         user.AffCount,
-		"aff_quota":         user.AffQuota,
-		"aff_history_quota": user.AffHistoryQuota,
-		"inviter_id":        user.InviterId,
-		"linux_do_id":       user.LinuxDOId,
-		"setting":           user.Setting,
-		"stripe_customer":   user.StripeCustomer,
-		"sidebar_modules":   userSetting.SidebarModules, // 正确提取sidebar_modules字段
-		"permissions":       permissions,
+		"id":                 user.Id,
+		"username":           user.Username,
+		"display_name":       user.DisplayName,
+		"has_password":       user.HasPassword,
+		"role":               user.Role,
+		"status":             user.Status,
+		"channels_frozen_at": user.ChannelsFrozenAt,
+		"email":              user.Email,
+		"github_id":          user.GitHubId,
+		"discord_id":         user.DiscordId,
+		"oidc_id":            user.OidcId,
+		"wechat_id":          user.WeChatId,
+		"telegram_id":        user.TelegramId,
+		"group":              user.Group,
+		"quota":              user.Quota,
+		"used_quota":         user.UsedQuota,
+		"request_count":      user.RequestCount,
+		"aff_code":           user.AffCode,
+		"aff_count":          user.AffCount,
+		"aff_quota":          user.AffQuota,
+		"aff_history_quota":  user.AffHistoryQuota,
+		"inviter_id":         user.InviterId,
+		"linux_do_id":        user.LinuxDOId,
+		"setting":            user.Setting,
+		"stripe_customer":    user.StripeCustomer,
+		"sidebar_modules":    userSetting.SidebarModules, // 正确提取sidebar_modules字段
+		"permissions":        permissions,
 	}
 }
 
@@ -994,7 +1009,14 @@ func DeleteUser(c *gin.Context) {
 	if authorization == nil {
 		return
 	}
-	revokedAccessTokens, err := model.HardDeleteUserById(id)
+	var revokedAccessTokens int64
+	if originUser.Role == common.RoleSupplierSubAccountUser {
+		// The sub-account's username, channel ownership and billed history stay:
+		// its provider still needs them, and a new user must not take them over.
+		revokedAccessTokens, err = model.DeleteUserById(id)
+	} else {
+		revokedAccessTokens, err = model.HardDeleteUserById(id)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -1023,6 +1045,12 @@ func DeleteSelf(c *gin.Context) {
 		}
 		recordUserSecurityAudit(c, c.GetInt("id"), "user.account_delete", params)
 	}()
+	// Its channels would be left without an owner, so a sub-account never
+	// deletes itself; only its provider can remove it.
+	if c.GetInt("role") == common.RoleSupplierSubAccountUser {
+		common.ApiErrorT(c, "A provider sub-account cannot delete itself. Contact its provider")
+		return
+	}
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountDelete}) == nil {
 		return
 	}
@@ -1051,6 +1079,12 @@ func CreateUser(c *gin.Context) {
 	user.Username = strings.TrimSpace(user.Username)
 	if err != nil || user.Username == "" || user.Password == "" {
 		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	// A provider sub-account belongs to the provider that creates it, so no
+	// administrator creates one here, whatever proof the request carries.
+	if user.Role == common.RoleSupplierSubAccountUser {
+		common.ApiErrorT(c, "Provider sub-accounts can only be created by their provider")
 		return
 	}
 	if err := common.Validate.Struct(&user); err != nil {
@@ -1240,6 +1274,12 @@ func ManageUser(c *gin.Context) {
 		})
 		return
 	case "promote":
+		// A provider sub-account exists to serve its provider; it is never
+		// promoted or demoted.
+		if user.Role == common.RoleSupplierSubAccountUser {
+			common.ApiErrorT(c, "The role of a provider sub-account cannot be changed")
+			return
+		}
 		// A platform finance account no longer needed is disabled or deleted;
 		// it never takes another role, or a promotion and then a demotion
 		// would turn it into a common user.
@@ -1257,6 +1297,10 @@ func ManageUser(c *gin.Context) {
 		}
 		user.Role = common.RoleAdminUser
 	case "demote":
+		if user.Role == common.RoleSupplierSubAccountUser {
+			common.ApiErrorT(c, "The role of a provider sub-account cannot be changed")
+			return
+		}
 		if user.Role == common.RolePlatformFinanceUser {
 			common.ApiErrorT(c, "The role of a platform finance user cannot be changed")
 			return
@@ -1337,7 +1381,43 @@ func ManageUser(c *gin.Context) {
 			return
 		}
 	default:
-		if err := user.Update(false); err != nil {
+		if user.Role == common.RoleSupplierSubAccountUser && (req.Action == "disable" || req.Action == "enable") {
+			// The status and the platform's mark commit together. A provider's
+			// enable reads the mark while it locks the row, so it must never
+			// observe the new status with the old mark.
+			authVersionChanged := false
+			if err := model.DB.Transaction(func(tx *gorm.DB) error {
+				var previousAuthVersion int64
+				if err := tx.Model(&model.User{}).Where("id = ?", user.Id).Select("auth_version").Find(&previousAuthVersion).Error; err != nil {
+					return err
+				}
+				if err := user.UpdateWithTx(tx, false); err != nil {
+					return err
+				}
+				authVersionChanged = user.AuthVersion > previousAuthVersion
+				// UpdateWithTx never writes the mark, so it is written in its
+				// own column update, inside the same transaction.
+				platformDisabledAt := int64(0)
+				if req.Action == "disable" {
+					platformDisabledAt = common.GetTimestamp()
+				}
+				return tx.Model(&model.User{}).Where("id = ?", user.Id).Update("platform_disabled_at", platformDisabledAt).Error
+			}); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			// What User.Update does once its transaction commits, in its order.
+			if err := model.PublishUserAuthCache(user.Id); err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			if authVersionChanged {
+				if _, err := model.RevokeAllUserSessions(user.Id, "user_security_changed"); err != nil {
+					common.ApiError(c, err)
+					return
+				}
+			}
+		} else if err := user.Update(false); err != nil {
 			common.ApiError(c, err)
 			return
 		}

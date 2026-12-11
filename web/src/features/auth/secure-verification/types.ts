@@ -46,6 +46,9 @@ export type SecurityProofScope =
   | 'admin.user.passkey.reset'
   | 'admin.user.2fa.disable'
   | 'admin.user.binding.clear'
+  | 'supplier.sub_account.create'
+  | 'supplier.sub_account.update'
+  | 'supplier.sub_account.manage'
 
 /** ManageUser actions that change a user's status or role and need step-up. */
 export type AdminUserManageAction =
@@ -82,6 +85,11 @@ export type VerificationOperation =
         | { user_id: number; binding_type: string }
         | { user_id: number; provider_id: number }
     }
+  | { scope: 'supplier.sub_account.update'; context: { user_id: number } }
+  | {
+      scope: 'supplier.sub_account.manage'
+      context: { user_id: number; action: 'disable' | 'enable' }
+    }
   | {
       scope: 'access_token.generate'
       context: { scopes: string[]; expires_at: number }
@@ -104,6 +112,8 @@ export type VerificationOperation =
         | 'access_token.update'
         | 'access_token.revoke'
         | `admin.user.${string}`
+        | 'supplier.sub_account.update'
+        | 'supplier.sub_account.manage'
       >
       context?: Record<string, never>
     }

@@ -451,11 +451,35 @@ describe('Admin group visibility by role', () => {
     return [...list.querySelectorAll('li')].map((li) => li.textContent)
   }
 
-  it('shows a channel supplier only Channels and Payable Bills in the Admin group', async () => {
+  it('shows a channel supplier Channels, Sub-accounts, and Payable Bills in the Admin group', async () => {
     await renderSidebarFor(5)
 
-    expect(adminItemTitles()).toEqual(['Channels', 'Payable Bills'])
+    expect(adminItemTitles()).toEqual([
+      'Channels',
+      'Sub-accounts',
+      'Payable Bills',
+    ])
     expect(adminItemTitles()).not.toContain('Channel Push')
+  })
+
+  it('puts Sub-accounts right after Channels for a channel supplier', async () => {
+    await renderSidebarFor(ROLE.CHANNEL_SUPPLIER)
+
+    const titles = adminItemTitles() ?? []
+    expect(titles.indexOf('Sub-accounts')).toBe(titles.indexOf('Channels') + 1)
+  })
+
+  it('shows a provider sub-account only Channels and Payable Bills in the Admin group', async () => {
+    await renderSidebarFor(ROLE.SUPPLIER_SUB_ACCOUNT)
+
+    expect(adminItemTitles()).toEqual(['Channels', 'Payable Bills'])
+    expect(adminItemTitles()).not.toContain('Sub-accounts')
+  })
+
+  it('hides Sub-accounts from administrators', async () => {
+    await renderSidebarFor(ROLE.ADMIN)
+
+    expect(adminItemTitles()).not.toContain('Sub-accounts')
   })
 
   it('shows a platform finance user only Receivable Bills and Payable Bills and no other group', async () => {

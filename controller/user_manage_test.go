@@ -69,7 +69,7 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 			}
 		}
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.TwoFABackupCode{}, &model.PasskeyCredential{}, &model.UserAccessToken{}, &model.UserOAuthBinding{}, &model.ExternalIdentityClaim{}, &model.Token{}, &model.Channel{}))
 	require.NoError(t, logDB.AutoMigrate(&model.Log{}, &model.AuditLog{}))
 	versionQuery := "SELECT version()"
 	if dialect == "sqlite" {
@@ -124,6 +124,206 @@ func manageUserProof(t *testing.T, db *gorm.DB, operation service.VerificationOp
 	proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
 	require.NoError(t, err)
 	return identity, proof
+}
+
+// manageUserProofIssuer signs the root operator in once, so one test can issue
+// a proof bound to each operation it drives.
+func manageUserProofIssuer(t *testing.T, db *gorm.DB) (service.AuthIdentity, func(service.VerificationOperation) string) {
+	t.Helper()
+	operator := createQuotaTestOperator(t, db, common.RoleRootUser)
+	require.NoError(t, model.PublishUserAuthCache(operator.Id))
+	bundle, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "manage-user-test")
+	require.NoError(t, err)
+	identity, err := service.ParseAccessToken(bundle.AccessToken)
+	require.NoError(t, err)
+	issue := func(operation service.VerificationOperation) string {
+		binding, err := service.BindVerificationOperation(operation)
+		require.NoError(t, err)
+		proof, _, err := service.IssueSecurityProof(identity, service.VerificationMethodPassword, binding)
+		require.NoError(t, err)
+		return proof
+	}
+	return identity, issue
+}
+
+func createSubAccountFixtures(t *testing.T, db *gorm.DB) (parent, subAccount model.User) {
+	t.Helper()
+	parent = model.User{Username: "sub-account-provider", Password: "password", Role: common.RoleChannelSupplierUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "sub-account-provider-aff"}
+	require.NoError(t, db.Create(&parent).Error)
+	subAccount = model.User{Username: "provider-sub-account", Password: "password", Role: common.RoleSupplierSubAccountUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, ParentUserId: parent.Id, AffCode: "provider-sub-account-aff"}
+	require.NoError(t, db.Create(&subAccount).Error)
+	return parent, subAccount
+}
+
+func TestAdminCannotCreateSubAccount(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	identity, _ := manageUserProofIssuer(t, db)
+	recorder := adminUserRequest(http.MethodPost, "/api/user/", `{"username":"admin-sub","password":"sub-account-password","role":4}`, "", identity, common.RoleRootUser, nil, CreateUser)
+	assert.Contains(t, recorder.Body.String(), `"success":false`)
+	assert.Contains(t, recorder.Body.String(), "Provider sub-accounts can only be created by their provider")
+	var count int64
+	require.NoError(t, db.Unscoped().Model(&model.User{}).Where("username = ?", "admin-sub").Count(&count).Error)
+	assert.Zero(t, count)
+}
+
+func TestAdminCannotChangeSubAccountRole(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	previousMaster := common.IsMasterNode
+	common.IsMasterNode = false
+	t.Cleanup(func() { common.IsMasterNode = previousMaster })
+	require.NoError(t, authz.Init(db))
+	_, subAccount := createSubAccountFixtures(t, db)
+	identity, issue := manageUserProofIssuer(t, db)
+	for _, action := range []string{"promote", "demote"} {
+		operation := service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":%q}`, subAccount.Id, action))}
+		recorder := performVerifiedManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":%q}`, subAccount.Id, action), identity, issue(operation))
+		assert.Contains(t, recorder.Body.String(), `"success":false`)
+		assert.Contains(t, recorder.Body.String(), "The role of a provider sub-account cannot be changed")
+	}
+	var stored model.User
+	require.NoError(t, db.First(&stored, subAccount.Id).Error)
+	assert.Equal(t, common.RoleSupplierSubAccountUser, stored.Role)
+}
+
+func TestAdminDisableSubAccountSetsPlatformDisabled(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	_, subAccount := createSubAccountFixtures(t, db)
+	regular := model.User{Username: "regular-user", Password: "password", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "regular-user-aff"}
+	require.NoError(t, db.Create(&regular).Error)
+	identity, issue := manageUserProofIssuer(t, db)
+	manage := func(action string, userID int) *httptest.ResponseRecorder {
+		operation := service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":%q}`, userID, action))}
+		return performVerifiedManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":%q}`, userID, action), identity, issue(operation))
+	}
+
+	recorder := manage("disable", subAccount.Id)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+	var subStored model.User
+	require.NoError(t, db.First(&subStored, subAccount.Id).Error)
+	assert.Equal(t, common.UserStatusDisabled, subStored.Status)
+	assert.Greater(t, subStored.PlatformDisabledAt, int64(0))
+
+	recorder = manage("enable", subAccount.Id)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+	require.NoError(t, db.First(&subStored, subAccount.Id).Error)
+	assert.Equal(t, common.UserStatusEnabled, subStored.Status)
+	assert.Zero(t, subStored.PlatformDisabledAt)
+
+	recorder = manage("disable", regular.Id)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+	var regularStored model.User
+	require.NoError(t, db.First(&regularStored, regular.Id).Error)
+	assert.Equal(t, common.UserStatusDisabled, regularStored.Status)
+	assert.Zero(t, regularStored.PlatformDisabledAt)
+}
+
+func TestAdminDisableSubAccountWritesPlatformDisabledAtomically(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	_, subAccount := createSubAccountFixtures(t, db)
+	identity, issue := manageUserProofIssuer(t, db)
+	// Fail only the single-column write of the platform mark, after the status
+	// update has run in the same transaction.
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test:fail_platform_disabled_mark", func(tx *gorm.DB) {
+		if tx.Statement.Table != "users" {
+			return
+		}
+		if updates, ok := tx.Statement.Dest.(map[string]any); ok {
+			if _, marked := updates["platform_disabled_at"]; marked {
+				tx.AddError(errors.New("platform mark unavailable"))
+			}
+		}
+	}))
+	operation := service.VerificationOperation{Scope: service.VerificationScopeAdminUserManage, Context: []byte(fmt.Sprintf(`{"user_id":%d,"action":"disable"}`, subAccount.Id))}
+	recorder := performVerifiedManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"disable"}`, subAccount.Id), identity, issue(operation))
+	assert.Contains(t, recorder.Body.String(), `"success":false`)
+	require.NoError(t, db.Callback().Update().Remove("test:fail_platform_disabled_mark"))
+
+	var stored model.User
+	require.NoError(t, db.First(&stored, subAccount.Id).Error)
+	assert.Equal(t, common.UserStatusEnabled, stored.Status, "the status must roll back with the platform mark")
+	assert.Zero(t, stored.PlatformDisabledAt)
+}
+
+func TestAdminDeleteSubAccountIsSoft(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	_, subAccount := createSubAccountFixtures(t, db)
+	regular := model.User{Username: "deleted-regular-user", Password: "password", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "deleted-regular-user-aff"}
+	require.NoError(t, db.Create(&regular).Error)
+	identity, issue := manageUserProofIssuer(t, db)
+	deleteUser := func(userID int) *httptest.ResponseRecorder {
+		operation := service.VerificationOperation{Scope: service.VerificationScopeAdminUserDelete, Context: []byte(fmt.Sprintf(`{"user_id":%d}`, userID))}
+		return adminUserRequest(http.MethodDelete, "/api/user/:id", "", issue(operation), identity, common.RoleRootUser, gin.Params{{Key: "id", Value: strconv.Itoa(userID)}}, DeleteUser)
+	}
+
+	recorder := deleteUser(subAccount.Id)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+	var softDeleted model.User
+	require.NoError(t, db.Unscoped().First(&softDeleted, subAccount.Id).Error)
+	assert.True(t, softDeleted.DeletedAt.Valid)
+
+	recorder = deleteUser(regular.Id)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+	var hardDeleted model.User
+	assert.ErrorIs(t, db.Unscoped().First(&hardDeleted, regular.Id).Error, gorm.ErrRecordNotFound)
+}
+
+func TestUserListShowsSubAccountParent(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	parent, subAccount := createSubAccountFixtures(t, db)
+	regular := model.User{Username: "plain-user", Password: "password", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1, AffCode: "plain-user-aff"}
+	require.NoError(t, db.Create(&regular).Error)
+
+	for _, tc := range []struct {
+		name, path string
+		handler    gin.HandlerFunc
+	}{
+		{"list", "/api/user/?p=1&page_size=10", GetAllUsers},
+		{"search", "/api/user/search?keyword=sub-account&p=1&page_size=10", SearchUsers},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+			tc.handler(c)
+			var response struct {
+				Success bool `json:"success"`
+				Data    struct {
+					Items []map[string]any `json:"items"`
+				} `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			require.True(t, response.Success, recorder.Body.String())
+			items := make(map[int]map[string]any)
+			for _, item := range response.Data.Items {
+				items[int(item["id"].(float64))] = item
+			}
+			require.Contains(t, items, subAccount.Id)
+			assert.Equal(t, parent.Username, items[subAccount.Id]["parent_username"])
+			require.Contains(t, items, parent.Id)
+			assert.NotContains(t, items[parent.Id], "parent_username")
+			if regularItem, ok := items[regular.Id]; ok {
+				assert.NotContains(t, regularItem, "parent_username")
+			}
+		})
+	}
+
+	// A provider the platform deleted still names the sub-account rows it left.
+	require.NoError(t, db.Delete(&parent).Error)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/user/?p=1&page_size=10", nil)
+	GetAllUsers(c)
+	var response struct {
+		Data struct {
+			Items []map[string]any `json:"items"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	for _, item := range response.Data.Items {
+		if int(item["id"].(float64)) == subAccount.Id {
+			assert.Equal(t, parent.Username, item["parent_username"])
+		}
+	}
 }
 
 func TestManageUserDisableAdvancesAuthVersionOnceAndRevokesSession(t *testing.T) {

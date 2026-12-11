@@ -969,6 +969,9 @@ export const STATIC_I18N_KEYS = [
   'Site Before Push',
   'Push Target',
   'Push Actions',
+  // Channel push run type tags of sub-account synchronizations.
+  'Freeze Sync',
+  'Unfreeze Sync',
   // Channel push task form validation and audit templates.
   'Site is required',
   'Select at least one supplier',
@@ -1132,4 +1135,14 @@ export const STATIC_I18N_KEYS = [
   'The email server did not answer in time',
   'The email could not be sent: {{detail}}',
   'No notification channel is available',
+  // Sub-account page: sync states and action messages picked at runtime.
+  'Synced',
+  'Syncing',
+  'Sync failed, retrying automatically',
+  'Verify to disable sub-account',
+  'Verify to enable sub-account',
+  'Sub-account disabled',
+  'Sub-account enabled',
+  'Channels frozen',
+  'Channels unfrozen',
 ] as const

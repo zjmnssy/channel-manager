@@ -97,6 +97,13 @@ export const channelSchema = z.object({
   creator_user_id: z.number().optional(),
   creator_role: z.number().optional(),
   creator_username: z.string().optional(),
+  /** A provider sees a sub-account's channel read-only, without its secrets. */
+  read_only: z.boolean().optional(),
+  /** The creator is a frozen sub-account; every role sees it. */
+  sub_account_frozen: z.boolean().optional(),
+  /** Set only for an administrator when the creator is a sub-account. */
+  creator_parent_user_id: z.number().optional(),
+  creator_parent_username: z.string().optional(),
   channel_info: channelInfoSchema.default({
     is_multi_key: false,
     multi_key_size: 0,
@@ -329,6 +336,8 @@ export interface GetChannelsParams {
   tag_mode?: boolean
   sort_by?: ChannelSortBy
   sort_order?: ChannelSortOrder
+  /** Comma-separated creator ids; only a channel supplier may send it. */
+  creator_user_ids?: string
 }
 
 export interface SearchChannelsParams {
@@ -343,6 +352,8 @@ export interface SearchChannelsParams {
   sort_order?: ChannelSortOrder
   p?: number
   page_size?: number
+  /** Comma-separated creator ids; only a channel supplier may send it. */
+  creator_user_ids?: string
 }
 
 export interface ChannelTestParams {

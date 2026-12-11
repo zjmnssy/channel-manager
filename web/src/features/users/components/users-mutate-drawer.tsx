@@ -78,7 +78,7 @@ import { isValidDiscountText, parseDiscountText } from '@/lib/discount'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { accountPasswordSchema } from '@/lib/password-policy'
-import { ROLE } from '@/lib/roles'
+import { ROLE, getRoleLabelKey } from '@/lib/roles'
 import { AuthOperationError } from '@/lib/secure-verification'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
@@ -386,6 +386,25 @@ export function UsersMutateDrawer({
                     </FormItem>
                   )}
                 />
+
+                {/* A provider sub-account's role belongs to its provider; show
+                  it without offering a change. */}
+                {isUpdate && currentRow?.role === ROLE.SUPPLIER_SUB_ACCOUNT && (
+                  <div>
+                    <Label
+                      htmlFor='user-role'
+                      className='text-muted-foreground text-xs'
+                    >
+                      {t('Role')}
+                    </Label>
+                    <Input
+                      id='user-role'
+                      value={t(getRoleLabelKey(currentRow.role))}
+                      disabled
+                      className='mt-1'
+                    />
+                  </div>
+                )}
 
                 {!isUpdate && (
                   <FormField

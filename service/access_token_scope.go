@@ -239,6 +239,11 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAccessTokenUpdate:     "",
 	VerificationScopeAccessTokenRevoke:     "",
 	VerificationScopeLogin:                 "",
+	// A channel supplier signs in with a dashboard session to manage its
+	// sub-accounts.
+	VerificationScopeSubAccountCreate: "",
+	VerificationScopeSubAccountUpdate: "",
+	VerificationScopeSubAccountManage: "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

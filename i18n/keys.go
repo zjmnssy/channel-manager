@@ -150,6 +150,7 @@ const (
 	MsgPayableBillExportUsedAmount     = "payable_bill.export.used_amount"
 	MsgPayableBillExportDeltaNote      = "payable_bill.export.delta_note"
 	MsgPayableBillExportProvider       = "payable_bill.export.provider"
+	MsgPayableBillExportSubAccount     = "payable_bill.export.sub_account"
 	MsgPayableBillExportProviderSource = "payable_bill.export.provider_source"
 	MsgPayableBillExportSyncedAt       = "payable_bill.export.synced_at"
 	MsgPayableBillExportCounted        = "payable_bill.export.counted"

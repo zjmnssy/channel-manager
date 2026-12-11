@@ -16,12 +16,24 @@ const (
 	ChannelPushRunFailed  = "failed"
 )
 
+// The kinds of work a run records: a normal push of a task, or the direct
+// synchronization of a sub-account's channels after its provider froze or
+// unfroze them.
+const (
+	ChannelPushRunTypeTask               = "task"
+	ChannelPushRunTypeSubAccountFreeze   = "sub_account_freeze"
+	ChannelPushRunTypeSubAccountUnfreeze = "sub_account_unfreeze"
+)
+
 type ChannelPushRun struct {
 	Id                 int      `json:"id"`
 	TaskId             int      `json:"task_id" gorm:"not null;index"`
 	SiteId             int      `json:"site_id" gorm:"not null;index"`
 	SiteName           string   `json:"site_name" gorm:"size:128;not null"`
 	TargetGroup        string   `json:"target_group" gorm:"size:64;not null"`
+	RunType            string   `json:"run_type" gorm:"type:varchar(32);not null;default:'task'"`
+	SubAccountUserId   int      `json:"sub_account_user_id" gorm:"not null;default:0"`
+	SubAccountUsername string   `json:"sub_account_username" gorm:"type:varchar(64);not null;default:''"`
 	Suppliers          string   `json:"-" gorm:"type:text"` // []ChannelPushSupplierRef 的 JSON
 	Status             string   `json:"status" gorm:"size:16;not null;index"`
 	ErrorMessage       string   `json:"-" gorm:"type:text"` // common.Message 的 JSON，没有错误时为 ""
@@ -129,6 +141,7 @@ func ClaimChannelPushRun(task ChannelPushTask, now int64) (run *ChannelPushRun, 
 			SiteId:      current.SiteId,
 			SiteName:    siteName,
 			TargetGroup: current.TargetGroup,
+			RunType:     ChannelPushRunTypeTask,
 			Suppliers:   string(encoded),
 			Status:      ChannelPushRunRunning,
 			StartedAt:   now,
@@ -155,9 +168,9 @@ func ClaimChannelPushRun(task ChannelPushTask, now int64) (run *ChannelPushRun, 
 }
 
 // FinishChannelPushRun writes the run's outcome, then records the finish on
-// the task. When the details cannot be stored, the outcome is written without
-// them; error_message then says why unless it already holds the run's own
-// reason. With no details to leave out, the error is returned as is. A
+// the task of a normal push. When the details cannot be stored, the outcome is
+// written without them; error_message then says why unless it already holds the
+// run's own reason. With no details to leave out, the error is returned as is. A
 // periodic task is queued again only if nothing re-queued or disabled it
 // during the run. The run itself is left unchanged, so the call can be retried.
 func FinishChannelPushRun(run *ChannelPushRun, finishedAt int64) error {
@@ -181,6 +194,11 @@ func FinishChannelPushRun(run *ChannelPushRun, finishedAt int64) error {
 		}
 	}
 
+	// A sub-account synchronization belongs to no task and never touches one.
+	if run.TaskId == 0 || run.RunType != ChannelPushRunTypeTask {
+		return nil
+	}
+
 	var task ChannelPushTask
 	if err := DB.First(&task, run.TaskId).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -199,23 +217,48 @@ func FinishChannelPushRun(run *ChannelPushRun, finishedAt int64) error {
 		Update("next_run_at", finishedAt+int64(task.IntervalMinutes)*60).Error
 }
 
-// RecoverChannelPushRuns fails the runs left in running whose task is not in
-// busyTaskIds, with reasonKey as the reason, and records the finish on their
-// tasks. It serves both the restart, where nothing is busy, and every scan,
-// where a run whose result could not be saved stays in running. A periodic
-// task is queued again only if next_run_at is still 0, so a save made in the
-// meantime wins. It returns the number of runs recovered.
-func RecoverChannelPushRuns(now int64, reasonKey string, busyTaskIds []int) (int, error) {
+// RecoverChannelPushRuns fails the runs left in running that nothing executes
+// any more, with reasonKey as the reason. A normal push is identified by its
+// task and is not recovered while its task is in busyTaskIds; a sub-account
+// synchronization is identified by its run ID and is not recovered while it is
+// in busyRunIds. A recovered push records the finish on its task; a recovered
+// synchronization queues its registration again from now. It serves both the
+// restart, where nothing is busy, and every scan, where a run whose result
+// could not be saved stays in running. A periodic task is queued again only if
+// next_run_at is still 0, so a save made in the meantime wins. A synchronization
+// whose failed or partial result was saved but never settled is queued again
+// from now as well, unless its run is in busyRunIds. It returns the number of
+// runs recovered.
+func RecoverChannelPushRuns(now int64, reasonKey string, busyTaskIds, busyRunIds []int) (int, error) {
 	message, err := common.Marshal(common.NewMessage(reasonKey))
 	if err != nil {
 		return 0, err
 	}
 	recovered := 0
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		// Settling a failed or partial run always queues its registration
+		// again, so a registration left unqueued after such a run was never
+		// settled: the settlement kept failing, or the process stopped between
+		// saving the result and settling it. A run stays busy until its
+		// settlement has ended, so one still settling is left alone.
+		unsettled := tx.Model(&ChannelPushRun{}).Select("id").
+			Where("task_id = ? AND status IN ?", 0, []string{ChannelPushRunFailed, ChannelPushRunPartial})
+		if len(busyRunIds) > 0 {
+			unsettled = unsettled.Where("id NOT IN ?", busyRunIds)
+		}
+		if err := tx.Model(&ChannelPushSubAccountSync{}).
+			Where("next_attempt_at = ? AND last_run_id IN (?)", 0, unsettled).
+			Update("next_attempt_at", now).Error; err != nil {
+			return err
+		}
+
 		var runs []ChannelPushRun
-		query := tx.Select("id", "task_id").Where("status = ?", ChannelPushRunRunning)
+		query := tx.Select("id", "task_id", "run_type").Where("status = ?", ChannelPushRunRunning)
 		if len(busyTaskIds) > 0 {
 			query = query.Where("task_id NOT IN ?", busyTaskIds)
+		}
+		if len(busyRunIds) > 0 {
+			query = query.Where("id NOT IN ?", busyRunIds)
 		}
 		if err := query.Find(&runs).Error; err != nil {
 			return err
@@ -225,8 +268,13 @@ func RecoverChannelPushRuns(now int64, reasonKey string, busyTaskIds []int) (int
 		}
 		runIds := make([]int, 0, len(runs))
 		taskIds := make([]int, 0, len(runs))
+		syncRunIds := make([]int, 0, len(runs))
 		for _, run := range runs {
 			runIds = append(runIds, run.Id)
+			if run.TaskId == 0 || run.RunType != ChannelPushRunTypeTask {
+				syncRunIds = append(syncRunIds, run.Id)
+				continue
+			}
 			if !slices.Contains(taskIds, run.TaskId) {
 				taskIds = append(taskIds, run.TaskId)
 			}
@@ -238,6 +286,19 @@ func RecoverChannelPushRuns(now int64, reasonKey string, busyTaskIds []int) (int
 		}
 		recovered = int(result.RowsAffected)
 
+		// The registration of a recovered synchronization is queued again from
+		// now, unless a new freeze or unfreeze registered it meanwhile.
+		if len(syncRunIds) > 0 {
+			if err := tx.Model(&ChannelPushSubAccountSync{}).
+				Where("last_run_id IN ? AND next_attempt_at = ?", syncRunIds, 0).
+				Update("next_attempt_at", now).Error; err != nil {
+				return err
+			}
+		}
+
+		if len(taskIds) == 0 {
+			return nil
+		}
 		var tasks []ChannelPushTask
 		if err := tx.Where("id IN ?", taskIds).Find(&tasks).Error; err != nil {
 			return err
@@ -311,7 +372,7 @@ func ChannelPushSupplierChannels(supplierIDs []int) ([]*Channel, error) {
 
 // ChannelPushOtherTaskChannelIDs returns the channels owned by the site's
 // other tasks, disabled ones included: those created by their suppliers that
-// are still channel suppliers.
+// are still channel suppliers, or by the live sub-accounts of these.
 func ChannelPushOtherTaskChannelIDs(siteID, taskID int) (map[int]bool, error) {
 	var supplierIds []int
 	if err := DB.Model(&ChannelPushTaskSupplier{}).Where("site_id = ? AND task_id <> ?", siteID, taskID).
@@ -322,10 +383,21 @@ func ChannelPushOtherTaskChannelIDs(siteID, taskID int) (map[int]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	ids := map[int]bool{}
+	creatorIDs := make([]int, 0, len(active))
 	for supplierID := range active {
+		creatorIDs = append(creatorIDs, supplierID)
+	}
+	subAccounts, err := ChannelPushSupplierSubAccounts(creatorIDs)
+	if err != nil {
+		return nil, err
+	}
+	for subAccountID := range subAccounts {
+		creatorIDs = append(creatorIDs, subAccountID)
+	}
+	ids := map[int]bool{}
+	for _, creatorID := range creatorIDs {
 		var channelIds []int
-		if err := CreatorChannelsScope(supplierID).Apply(DB.Model(&Channel{})).Pluck("id", &channelIds).Error; err != nil {
+		if err := CreatorChannelsScope(creatorID).Apply(DB.Model(&Channel{})).Pluck("id", &channelIds).Error; err != nil {
 			return nil, err
 		}
 		for _, id := range channelIds {
@@ -333,6 +405,53 @@ func ChannelPushOtherTaskChannelIDs(siteID, taskID int) (map[int]bool, error) {
 		}
 	}
 	return ids, nil
+}
+
+// ChannelPushSiteHasSupplier reports whether the supplier is in one of the
+// site's push tasks.
+func ChannelPushSiteHasSupplier(siteID, supplierID int) (bool, error) {
+	var count int64
+	err := DB.Model(&ChannelPushTaskSupplier{}).Where("site_id = ? AND supplier_user_id = ?", siteID, supplierID).
+		Count(&count).Error
+	return count > 0, err
+}
+
+// ChannelPushSubAccount is a live provider sub-account, whose channels are
+// pushed with those of its provider.
+type ChannelPushSubAccount struct {
+	UserID       int
+	ParentUserID int
+	Username     string
+	// Frozen tells that its channels are frozen: they are pushed as disabled.
+	Frozen bool
+}
+
+// ChannelPushSupplierSubAccounts maps the live sub-accounts of the suppliers,
+// disabled ones included, by ID.
+func ChannelPushSupplierSubAccounts(supplierIDs []int) (map[int]ChannelPushSubAccount, error) {
+	subAccounts := map[int]ChannelPushSubAccount{}
+	if len(supplierIDs) == 0 {
+		return subAccounts, nil
+	}
+	var users []User
+	if err := DB.Select("id", "username", "parent_user_id", "channels_frozen_at").
+		Where("role = ? AND parent_user_id IN ?", common.RoleSupplierSubAccountUser, supplierIDs).Find(&users).Error; err != nil {
+		return nil, err
+	}
+	for _, user := range users {
+		subAccounts[user.Id] = ChannelPushSubAccount{UserID: user.Id, ParentUserID: user.ParentUserId, Username: user.Username,
+			Frozen: user.ChannelsFrozenAt > 0}
+	}
+	return subAccounts, nil
+}
+
+// SubAccountChannelsFrozen reads whether the channels of the sub-account are
+// frozen now, whether it is deleted or not. A user that does not exist has
+// no channels frozen.
+func SubAccountChannelsFrozen(userID int) (bool, error) {
+	var count int64
+	err := DB.Unscoped().Model(&User{}).Where("id = ? AND channels_frozen_at > 0", userID).Count(&count).Error
+	return count > 0, err
 }
 
 // ExistingChannelIDs reports which of the IDs name an existing channel.

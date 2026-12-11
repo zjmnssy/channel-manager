@@ -31,6 +31,7 @@ import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as subAccountApi from '@/features/sub-accounts/api'
 import { ROLE } from '@/lib/roles'
 import {
   payableBillsSearchSchema,
@@ -42,6 +43,7 @@ import { PayableBills } from '..'
 import * as billApi from '../api'
 
 vi.mock('../api')
+vi.mock('@/features/sub-accounts/api')
 
 const clients: QueryClient[] = []
 
@@ -74,6 +76,18 @@ async function renderPage(initialUrl = '/payable-bills/') {
     success: true,
     data: { sites: [], providers: [] },
   })
+  vi.mocked(billApi.listPayableSubAccountUsages).mockResolvedValue({
+    success: true,
+    data: { items: [], total: 0, page: 1, page_size: 10 },
+  })
+  vi.mocked(billApi.listPayableSubAccountBills).mockResolvedValue({
+    success: true,
+    data: { items: [], total: 0, page: 1, page_size: 10 },
+  })
+  vi.mocked(subAccountApi.getSubAccountOptions).mockResolvedValue([
+    { id: 9, username: 'sub-a', display_name: '', deleted: false },
+    { id: 10, username: 'sub-b', display_name: '', deleted: true },
+  ])
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: {}, initAsync: false })
   const client = new QueryClient({
@@ -119,6 +133,205 @@ afterEach(() => {
   vi.mocked(billApi.listPayableProviderBills).mockReset()
   vi.mocked(billApi.listPayableSettlementMethods).mockReset()
   vi.mocked(billApi.getPayableBillOptions).mockReset()
+  vi.mocked(billApi.listPayableSubAccountUsages).mockReset()
+  vi.mocked(billApi.listPayableSubAccountBills).mockReset()
+  vi.mocked(subAccountApi.getSubAccountOptions).mockReset()
+})
+
+function tabNames() {
+  return screen.getAllByRole('tab').map((tab) => tab.textContent)
+}
+
+describe('PayableBills page tabs by role', () => {
+  it.each([ROLE.ADMIN, ROLE.SUPER_ADMIN])(
+    'offers the four platform tabs to role %s and never loads sub-accounts',
+    async (role) => {
+      useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role })
+      await renderPage()
+
+      await waitFor(() =>
+        expect(billApi.listPayablePullTasks).toHaveBeenCalledTimes(1)
+      )
+      expect(tabNames()).toEqual([
+        'Channel Usage Pulls',
+        'Channel Usage Details',
+        'Provider Bills',
+        'Settlement Methods',
+      ])
+      expect(subAccountApi.getSubAccountOptions).not.toHaveBeenCalled()
+    }
+  )
+
+  it('offers the provider its two sub-account tabs after the provider bills', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 5, username: 'alice', role: ROLE.CHANNEL_SUPPLIER })
+    await renderPage()
+
+    await waitFor(() =>
+      expect(billApi.listPayableUsages).toHaveBeenCalledTimes(1)
+    )
+    expect(tabNames()).toEqual([
+      'Channel Usage Details',
+      'Provider Bills',
+      'Sub-account Details',
+      'Sub-account Bills',
+    ])
+  })
+
+  it('offers a sub-account only the usage details and the provider bills', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 4, username: 'sub', role: ROLE.SUPPLIER_SUB_ACCOUNT })
+    await renderPage()
+
+    await waitFor(() =>
+      expect(billApi.listPayableUsages).toHaveBeenCalledTimes(1)
+    )
+    expect(tabNames()).toEqual(['Channel Usage Details', 'Provider Bills'])
+    expect(billApi.getPayableBillOptions).not.toHaveBeenCalled()
+    expect(subAccountApi.getSubAccountOptions).not.toHaveBeenCalled()
+  })
+
+  it('offers platform finance only the provider bills', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 3, username: 'fin', role: ROLE.PLATFORM_FINANCE })
+    await renderPage()
+
+    await waitFor(() =>
+      expect(billApi.listPayableProviderBills).toHaveBeenCalledTimes(1)
+    )
+    expect(tabNames()).toEqual(['Provider Bills'])
+  })
+
+  it.each(['subAccountUsages', 'subAccountBills'])(
+    'shows a sub-account the usage details when the URL asks for the %s tab',
+    async (tab) => {
+      useAuthStore.getState().auth.setUser({
+        id: 4,
+        username: 'sub',
+        role: ROLE.SUPPLIER_SUB_ACCOUNT,
+      })
+      await renderPage(`/payable-bills/?tab=${tab}`)
+
+      await waitFor(() =>
+        expect(billApi.listPayableUsages).toHaveBeenCalledTimes(1)
+      )
+      expect(billApi.listPayableSubAccountUsages).not.toHaveBeenCalled()
+      expect(billApi.listPayableSubAccountBills).not.toHaveBeenCalled()
+    }
+  )
+
+  it('shows the pulls when an administrator asks for a sub-account tab', async () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'root', role: ROLE.SUPER_ADMIN })
+    await renderPage('/payable-bills/?tab=subAccountBills')
+
+    await waitFor(() =>
+      expect(billApi.listPayablePullTasks).toHaveBeenCalledTimes(1)
+    )
+    expect(billApi.listPayableSubAccountBills).not.toHaveBeenCalled()
+  })
+})
+
+describe('PayableBills page for a provider', () => {
+  beforeEach(() => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 5, username: 'alice', role: ROLE.CHANNEL_SUPPLIER })
+  })
+
+  it('loads the sub-account details with only the sub-account filter, without myself', async () => {
+    await renderPage(
+      `/payable-bills/${defaultStringifySearch({
+        tab: 'subAccountUsages',
+        subAccounts: ['0', '9'],
+      })}`
+    )
+
+    await waitFor(() =>
+      expect(billApi.listPayableSubAccountUsages).toHaveBeenCalledWith(
+        expect.objectContaining({ sub_account_ids: [9] })
+      )
+    )
+    expect(billApi.listPayableUsages).not.toHaveBeenCalled()
+  })
+
+  it('loads the sub-account bills when their tab is clicked', async () => {
+    await renderPage()
+    const user = userEvent.setup()
+
+    await user.click(
+      await screen.findByRole('tab', { name: 'Sub-account Bills' })
+    )
+
+    await waitFor(() =>
+      expect(billApi.listPayableSubAccountBills).toHaveBeenCalledTimes(1)
+    )
+  })
+
+  it('sends the sub-account filter of the URL, myself included, with the usage details', async () => {
+    await renderPage(
+      `/payable-bills/${defaultStringifySearch({
+        tab: 'usages',
+        subAccounts: ['0', '9'],
+      })}`
+    )
+
+    await waitFor(() =>
+      expect(billApi.listPayableUsages).toHaveBeenCalledWith(
+        expect.objectContaining({ sub_account_ids: [0, 9], site_ids: [] })
+      )
+    )
+  })
+
+  it('does not send the sub-account filter with the provider bills', async () => {
+    await renderPage(
+      `/payable-bills/${defaultStringifySearch({
+        tab: 'providers',
+        subAccounts: ['9'],
+      })}`
+    )
+
+    await waitFor(() =>
+      expect(billApi.listPayableProviderBills).toHaveBeenCalledTimes(1)
+    )
+    expect(
+      vi.mocked(billApi.listPayableProviderBills).mock.calls[0][0]
+    ).not.toHaveProperty('sub_account_ids')
+    expect(
+      screen.queryByRole('button', { name: /Sub-account/ })
+    ).not.toBeInTheDocument()
+  })
+
+  it('offers myself and every sub-account on the usage details, deleted ones marked', async () => {
+    await renderPage()
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: /Sub-account/ }))
+
+    expect(
+      await screen.findByRole('option', { name: /Myself/ })
+    ).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /sub-a/ })).toBeInTheDocument()
+    expect(
+      screen.getByRole('option', { name: /sub-b \(deleted\)/ })
+    ).toBeInTheDocument()
+  })
+
+  it('has no Myself option on the sub-account details', async () => {
+    await renderPage('/payable-bills/?tab=subAccountUsages')
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: /Sub-account/ }))
+
+    expect(await screen.findByRole('option', { name: /sub-a/ })).toBeVisible()
+    expect(
+      screen.queryByRole('option', { name: /Myself/ })
+    ).not.toBeInTheDocument()
+  })
 })
 
 describe('PayableBills page', () => {
@@ -224,7 +437,7 @@ describe('PayableBills page for a channel supplier', () => {
       .auth.setUser({ id: 5, username: 'alice', role: ROLE.CHANNEL_SUPPLIER })
   })
 
-  it('offers only the channel usage details and provider bills tabs', async () => {
+  it('offers no platform tabs and starts on the channel usage details', async () => {
     await renderPage()
 
     await waitFor(() =>
@@ -233,6 +446,8 @@ describe('PayableBills page for a channel supplier', () => {
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
       'Channel Usage Details',
       'Provider Bills',
+      'Sub-account Details',
+      'Sub-account Bills',
     ])
     expect(
       screen.getByRole('tab', { name: 'Channel Usage Details' })
@@ -306,6 +521,15 @@ describe('payable bills route', () => {
     useAuthStore
       .getState()
       .auth.setUser({ id: 3, username: 'fin', role: ROLE.PLATFORM_FINANCE })
+    const beforeLoad = PayableBillsRoute.options.beforeLoad as () => void
+
+    expect(() => beforeLoad()).not.toThrow()
+  })
+
+  it('lets provider sub-accounts in', () => {
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 4, username: 'sub', role: ROLE.SUPPLIER_SUB_ACCOUNT })
     const beforeLoad = PayableBillsRoute.options.beforeLoad as () => void
 
     expect(() => beforeLoad()).not.toThrow()

@@ -211,7 +211,10 @@ func GetChannelDefaultBaseURLs(c *gin.Context) {
 }
 
 func GetAllChannels(c *gin.Context) {
-	scope := channelScopeFromContext(c)
+	scope, ok := channelReadScopeFromContext(c)
+	if !ok {
+		return
+	}
 	pageInfo := common.GetPageQuery(c)
 	channelData := make([]*model.Channel, 0)
 	idSort, _ := strconv.ParseBool(c.Query("id_sort"))
@@ -282,12 +285,11 @@ func GetAllChannels(c *gin.Context) {
 	for _, datum := range channelData {
 		clearChannelInfo(datum)
 	}
-	if scope.IsAll() {
-		if err := model.FillChannelCreatorNames(channelData); err != nil {
-			common.SysError(common.LogText("failed to get channels: %s", err.Error()))
-			common.ApiErrorT(c, "Failed to fetch channels. Please try again later")
-			return
-		}
+	channelData, err := presentChannelsForRequester(c, channelData)
+	if err != nil {
+		common.SysError(common.LogText("failed to get channels: %s", err.Error()))
+		common.ApiErrorT(c, "Failed to fetch channels. Please try again later")
+		return
 	}
 
 	countQuery := buildChannelListQuery(scope, groupFilter, statusFilter, -1)
@@ -394,7 +396,10 @@ func FixChannelsAbilities(c *gin.Context) {
 }
 
 func SearchChannels(c *gin.Context) {
-	scope := channelScopeFromContext(c)
+	scope, ok := channelReadScopeFromContext(c)
+	if !ok {
+		return
+	}
 	keyword := c.Query("keyword")
 	group := c.Query("group")
 	modelKeyword := c.Query("model")
@@ -488,11 +493,10 @@ func SearchChannels(c *gin.Context) {
 	for _, datum := range pagedData {
 		clearChannelInfo(datum)
 	}
-	if scope.IsAll() {
-		if err := model.FillChannelCreatorNames(pagedData); err != nil {
-			common.ApiError(c, err)
-			return
-		}
+	pagedData, err := presentChannelsForRequester(c, pagedData)
+	if err != nil {
+		common.ApiError(c, err)
+		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -837,7 +841,7 @@ func AddChannel(c *gin.Context) {
 		return
 	}
 
-	if addChannelRequest.Channel != nil && c.GetInt("role") == common.RoleChannelSupplierUser {
+	if addChannelRequest.Channel != nil && isChannelSupplierRequester(c) {
 		// The server numbers a supplier's channel: an ID of the supplier's
 		// choosing would tell whether that channel exists, and the setting
 		// read below clears an invalid setting on the channel with that ID.
@@ -859,7 +863,7 @@ func AddChannel(c *gin.Context) {
 		})
 		return
 	}
-	if addChannelRequest.Channel != nil && c.GetInt("role") == common.RoleChannelSupplierUser &&
+	if addChannelRequest.Channel != nil && isChannelSupplierRequester(c) &&
 		rejectSupplierChannelAddresses(c, addChannelRequest.Channel, true, true) {
 		return
 	}
@@ -887,7 +891,13 @@ func AddChannel(c *gin.Context) {
 
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
 	addChannelRequest.Channel.CreatorUserId = c.GetInt("id")
-	addChannelRequest.Channel.CreatorRole = c.GetInt("role")
+	creatorRole := c.GetInt("role")
+	// A supplier's channel, including one a sub-account creates, is a supplier
+	// channel whatever the creator's role is: it never serves relay.
+	if isChannelSupplierRequester(c) {
+		creatorRole = common.RoleChannelSupplierUser
+	}
+	addChannelRequest.Channel.CreatorRole = creatorRole
 	keys := make([]string, 0)
 	inputIndices := make([]int, 0)
 	switch addChannelRequest.Mode {
@@ -1278,7 +1288,7 @@ func UpdateChannel(c *gin.Context) {
 	// The body fills the channel by field names in any letter case, while the
 	// checks of this edit look the fields up as spelled; a supplier spells
 	// every field exactly.
-	if c.GetInt("role") == common.RoleChannelSupplierUser {
+	if isChannelSupplierRequester(c) {
 		for field := range requestData {
 			if !isClassifiedChannelField(field) {
 				common.ApiErrorT(c, "Invalid parameters")
@@ -1301,7 +1311,7 @@ func UpdateChannel(c *gin.Context) {
 	// validateChannel tells whether a request plugin instance or a task plugin
 	// exists, so a supplier's change of either binding is refused before it
 	// runs. The setting the body filled in is checked whatever its key.
-	if (settingProvided || channel.Setting != nil) && c.GetInt("role") == common.RoleChannelSupplierUser {
+	if (settingProvided || channel.Setting != nil) && isChannelSupplierRequester(c) {
 		stored, err := model.GetChannelById(channel.Id, false)
 		if err != nil {
 			common.ApiError(c, err)
@@ -1320,7 +1330,7 @@ func UpdateChannel(c *gin.Context) {
 			return
 		}
 	}
-	if c.GetInt("role") == common.RoleChannelSupplierUser {
+	if isChannelSupplierRequester(c) {
 		_, baseURLProvided := requestData["base_url"]
 		if rejectSupplierChannelAddresses(c, &channel.Channel, baseURLProvided, settingProvided) {
 			return
@@ -1833,7 +1843,7 @@ func FetchModels(c *gin.Context) {
 	}
 	// A channel supplier cannot bind task plugins, so cannot preview the
 	// models of a task plugin channel either.
-	if req.Type == constant.ChannelTypeTaskPlugin && c.GetInt("role") == common.RoleChannelSupplierUser {
+	if req.Type == constant.ChannelTypeTaskPlugin && isChannelSupplierRequester(c) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "task plugin channels require the task_plugin.bind permission",
@@ -1875,7 +1885,7 @@ func FetchModels(c *gin.Context) {
 		}
 	}
 	// A supplier's preview goes out as a request of his channel would.
-	if c.GetInt("role") == common.RoleChannelSupplierUser {
+	if isChannelSupplierRequester(c) {
 		channel.CreatorRole = common.RoleChannelSupplierUser
 	}
 
@@ -1999,6 +2009,9 @@ func CopyChannel(c *gin.Context) {
 	clone.CreatedTime = common.GetTimestamp()
 	clone.CreatorUserId = c.GetInt("id")
 	clone.CreatorRole = c.GetInt("role")
+	if isChannelSupplierRequester(c) {
+		clone.CreatorRole = common.RoleChannelSupplierUser
+	}
 	clone.Name = origin.Name + suffix
 	clone.TestTime = 0
 	clone.ResponseTime = 0
@@ -2009,7 +2022,7 @@ func CopyChannel(c *gin.Context) {
 	service.DropPluginCredentials(&clone)
 	// A supplier's copy binds no request plugins, as any channel the supplier
 	// creates.
-	if c.GetInt("role") == common.RoleChannelSupplierUser && len(unsavedChannelSetting(&clone).RequestPlugins) > 0 {
+	if isChannelSupplierRequester(c) && len(unsavedChannelSetting(&clone).RequestPlugins) > 0 {
 		setting := clone.GetSetting()
 		setting.RequestPlugins = nil
 		clone.SetSetting(setting)

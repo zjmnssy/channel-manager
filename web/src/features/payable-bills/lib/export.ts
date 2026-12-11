@@ -35,3 +35,19 @@ export function payableBillFileName(
 ): string {
   return `${t('Payable Bills')}-${startDate}-${endDate}.xlsx`
 }
+
+export function subAccountUsageFileName(
+  startDate: number,
+  endDate: number,
+  t: TFunction
+): string {
+  return `${t('Sub-account Details')}-${startDate}-${endDate}.xlsx`
+}
+
+export function subAccountBillFileName(
+  startDate: number,
+  endDate: number,
+  t: TFunction
+): string {
+  return `${t('Sub-account Bills')}-${startDate}-${endDate}.xlsx`
+}

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 /* eslint-disable react-refresh/only-export-components */
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { OnChangeFn, SortingState } from '@tanstack/react-table'
 import React, {
   createContext,
@@ -27,6 +27,11 @@ import React, {
   useMemo,
   useEffect,
 } from 'react'
+
+import { getSubAccountOptions } from '@/features/sub-accounts/api'
+import { SUB_ACCOUNT_QUERY_KEYS } from '@/features/sub-accounts/constants'
+import type { SubAccountOption } from '@/features/sub-accounts/types'
+import { useIsChannelSupplier } from '@/hooks/use-admin'
 
 import { useChannelUpstreamUpdates } from '../hooks/use-channel-upstream-updates'
 import { channelsQueryKeys } from '../lib'
@@ -69,6 +74,8 @@ type ChannelsContextType = {
   setSensitiveVisible: (visible: boolean) => void
   priorityActionContainer: HTMLDivElement | null
   setPriorityActionContainer: (container: HTMLDivElement | null) => void
+  /** The provider's sub-accounts, for its sub-account column and filter. */
+  subAccounts: SubAccountOption[]
   upstream: UpstreamUpdateState
 }
 
@@ -108,6 +115,19 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
   const [priorityActionContainer, setPriorityActionContainer] =
     useState<HTMLDivElement | null>(null)
 
+  // Only a channel supplier reads its own sub-accounts; every other role keeps
+  // the query disabled.
+  const isSupplier = useIsChannelSupplier()
+  const subAccountsQuery = useQuery({
+    queryKey: SUB_ACCOUNT_QUERY_KEYS.options,
+    queryFn: getSubAccountOptions,
+    enabled: isSupplier,
+  })
+  const subAccounts = useMemo(
+    () => subAccountsQuery.data ?? [],
+    [subAccountsQuery.data]
+  )
+
   const queryClient = useQueryClient()
   const refreshChannels = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: channelsQueryKeys.all })
@@ -135,6 +155,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       setSensitiveVisible,
       priorityActionContainer,
       setPriorityActionContainer,
+      subAccounts,
       upstream,
     }),
     [
@@ -146,6 +167,7 @@ export function ChannelsProvider({ children }: { children: React.ReactNode }) {
       batchMode,
       sensitiveVisible,
       priorityActionContainer,
+      subAccounts,
       upstream,
     ]
   )

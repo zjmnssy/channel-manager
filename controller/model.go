@@ -354,8 +354,12 @@ func DashboardListModels(c *gin.Context) {
 }
 
 func EnabledListModels(c *gin.Context) {
+	scope, ok := channelReadScopeFromContext(c)
+	if !ok {
+		return
+	}
 	var enabledModels []string
-	if scope := channelScopeFromContext(c); scope.IsAll() {
+	if scope.IsAll() {
 		enabledModels = model.GetEnabledModels()
 	} else {
 		enabledModels = model.GetEnabledModelsInScope(scope)

@@ -96,6 +96,38 @@ func TestUserAuthFenceRollbackExpiresAndRecovers(t *testing.T) {
 	assert.EqualValues(t, 1, cached.AuthVersion)
 }
 
+// TestUserCacheKeepsParentUserId covers the provider sub-account parent link:
+// the cache round trip keeps it and the new schema version records the shape.
+func TestUserCacheKeepsParentUserId(t *testing.T) {
+	truncateTables(t)
+	server := useUserCacheMiniRedis(t)
+
+	user := User{
+		Username:     "auth-cache-sub-account",
+		Password:     "password",
+		Role:         common.RoleSupplierSubAccountUser,
+		Status:       common.UserStatusEnabled,
+		Group:        "default",
+		AuthVersion:  1,
+		ParentUserId: 7,
+	}
+	require.NoError(t, DB.Create(&user).Error)
+	require.NoError(t, populateUserCache(user))
+
+	cached, err := GetUserCache(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 7, cached.ParentUserId)
+	assert.Equal(t, 3, cached.CacheSchema)
+
+	// GetUserCache falls back to the database on a cache miss or a MAC
+	// mismatch, so assert the written hash and the cache-hit path directly.
+	stored := server.HGet(getUserCacheKey(user.Id), "ParentUserId")
+	assert.Equal(t, "7", stored)
+	base, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 7, base.ParentUserId)
+}
+
 func TestPendingUserAuthFenceRejectsStaleCacheWrite(t *testing.T) {
 	server := useUserCacheMiniRedis(t)
 	const userID = 4201
